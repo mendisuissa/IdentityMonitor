@@ -13,15 +13,17 @@ const REDIRECT_URI  = process.env.REDIRECT_URI  || 'http://localhost:3001/api/au
 const FRONTEND_URL  = process.env.FRONTEND_URL  || 'http://localhost:5173';
 const ADMIN_CONSENT_REDIRECT_URI = process.env.ADMIN_CONSENT_REDIRECT_URI || REDIRECT_URI;
 
+// Sign-in asks for read permissions only (owner decision #198, 29.11.2026).
+// Policy.ReadWrite.ConditionalAccess and Mail.Send were removed: a wrong CA change can lock a
+// whole organisation out, and alert mail now leaves from our own tenant (graphService.sendAlertEmail).
+// Changes in a customer tenant belong to the separate, opt-in remediation consent (WEBAPP_CLIENT_ID).
 const REQUIRED_SCOPES = [
   'https://graph.microsoft.com/AuditLog.Read.All',
   'https://graph.microsoft.com/Directory.Read.All',
   'https://graph.microsoft.com/User.Read.All',
   'https://graph.microsoft.com/RoleManagement.Read.Directory',
-  'https://graph.microsoft.com/Mail.Send',
   'https://graph.microsoft.com/Policy.Read.All',
-  'https://graph.microsoft.com/Policy.Read.ConditionalAccess',
-  'https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess'
+  'https://graph.microsoft.com/Policy.Read.ConditionalAccess'
 ].join(' ');
 
 function encodeConsentState(payload) {

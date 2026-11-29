@@ -84,7 +84,7 @@ const STEPS = [
 const FAQ = [
   {
     q: 'What permissions does it need?',
-    a: 'Detection uses read permissions: AuditLog.Read.All, Directory.Read.All, User.Read.All, RoleManagement.Read.Directory and Policy.Read.All. Two permissions allow changes: Policy.ReadWrite.ConditionalAccess for Conditional Access management, and Mail.Send for alert emails. CVE remediation through Intune uses a separate consent screen. Microsoft shows you the full list before you approve, and nothing in your tenant changes unless you trigger an action or turn on automation.',
+    a: 'Detection uses read permissions: AuditLog.Read.All, Directory.Read.All, User.Read.All, RoleManagement.Read.Directory and Policy.Read.All. Monitoring never changes your tenant: Conditional Access is read, never edited, and alert emails are sent from our own mailbox, so we never ask for Mail.Send. Fixing vulnerabilities through Intune is a separate, optional consent screen that you approve only if you want remediation. Microsoft shows you the full list before you approve, and nothing in your tenant changes unless you trigger an action or turn on automation.',
   },
   {
     q: 'Can it actually break anything in my tenant?',

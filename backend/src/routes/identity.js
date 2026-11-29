@@ -18,11 +18,60 @@ const _CA_SCOPES = [
   'https://graph.microsoft.com/Directory.Read.All',
   'https://graph.microsoft.com/User.Read.All',
   'https://graph.microsoft.com/RoleManagement.Read.Directory',
-  'https://graph.microsoft.com/Mail.Send',
   'https://graph.microsoft.com/Policy.Read.All',
   'https://graph.microsoft.com/Policy.Read.ConditionalAccess',
-  'https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess',
 ].join(' ');
+
+// ─── Conditional Access is read-only (owner decision #198, 29.11.2026) ─────
+// The product no longer changes CA policies or named locations in a customer tenant:
+// one wrong policy can lock the whole organisation out. Each former write route now
+// answers 410 with the exact steps, so the customer's admin makes the change in Entra.
+const CA_PORTAL = 'https://entra.microsoft.com/#view/Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/Policies';
+const CA_MANUAL_STEPS = {
+  toggle: [
+    'Open Entra admin center > Protection > Conditional Access > Policies.',
+    'Open the policy and set "Enable policy" to Report-only first, then On after checking the sign-in logs.',
+    'Save.'
+  ],
+  delete: [
+    'Open Entra admin center > Protection > Conditional Access > Policies.',
+    'Set the policy to Off and watch sign-ins for a day before deleting it.',
+    'Delete the policy.'
+  ],
+  'block-ip': [
+    'Open Entra admin center > Protection > Conditional Access > Named locations, and add an IP ranges location with the address (/32).',
+    'Create a policy: Users = All users (exclude your break-glass accounts), Network = the new location, Grant = Block access.',
+    'Start it in Report-only, check the sign-in logs, then turn it On.'
+  ],
+  'unblock-ip': [
+    'Open Entra admin center > Protection > Conditional Access > Named locations.',
+    'Remove the address from the location, or turn off the policy that blocks it.'
+  ],
+  'require-mfa': [
+    'Open Entra admin center > Protection > Conditional Access > Policies > New policy.',
+    'Users = the user, Target resources = All resources, Grant = Require multifactor authentication.',
+    'Exclude your break-glass accounts, start in Report-only, then turn it On.'
+  ],
+  'block-user': [
+    'For an active incident, revoke the user\'s sessions and disable the account in Entra admin center > Users.',
+    'For a lasting block, create a policy: Users = the user, Target resources = All resources, Grant = Block access.',
+    'Exclude your break-glass accounts.'
+  ]
+};
+
+function caWriteRemoved(action) {
+  return (req, res) => {
+    if (!getTenantId(req)) return res.status(401).json({ error: 'Not authenticated' });
+    return res.status(410).json({
+      error: 'IdentityMonitor no longer changes Conditional Access in your tenant. Make this change in Entra using the steps below.',
+      code: 'CA_READ_ONLY',
+      readOnly: true,
+      action,
+      steps: CA_MANUAL_STEPS[action] || [],
+      portalUrl: CA_PORTAL
+    });
+  };
+}
 
 // Returns a valid delegated token, refreshing silently if expired.
 async function getOrRefreshToken(req) {
@@ -134,34 +183,10 @@ router.get('/ca-policies/:id', async (req, res) => {
 });
 
 // PATCH /api/identity/ca-policies/:id — toggle state
-router.patch('/ca-policies/:id', requirePermission('settings.manage'), async (req, res) => {
-  const tenantId = getTenantId(req);
-  if (!tenantId) return res.status(401).json({ error: 'Not authenticated' });
-  const token = await requireDelegatedToken(req, res);
-  if (!token) return;
-  const { state } = req.body || {};
-  if (!state) return res.status(400).json({ error: 'state is required' });
-  try {
-    const result = await caService.toggleCaPolicy(tenantId, req.params.id, state, token);
-    res.json(result || { ok: true });
-  } catch (err) {
-    sendError(res, err);
-  }
-});
+router.patch('/ca-policies/:id', requirePermission('settings.manage'), caWriteRemoved('toggle'));
 
 // DELETE /api/identity/ca-policies/:id
-router.delete('/ca-policies/:id', requirePermission('settings.manage'), async (req, res) => {
-  const tenantId = getTenantId(req);
-  if (!tenantId) return res.status(401).json({ error: 'Not authenticated' });
-  const token = await requireDelegatedToken(req, res);
-  if (!token) return;
-  try {
-    await caService.deleteCaPolicy(tenantId, req.params.id, token);
-    res.json({ ok: true });
-  } catch (err) {
-    sendError(res, err);
-  }
-});
+router.delete('/ca-policies/:id', requirePermission('settings.manage'), caWriteRemoved('delete'));
 
 // ─────────────────────────────────────────────────────────────────────────
 // NAMED LOCATIONS
@@ -186,72 +211,20 @@ router.get('/named-locations', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────
 
 // POST /api/identity/block-ip
-router.post('/block-ip', requirePermission('settings.manage'), async (req, res) => {
-  const tenantId = getTenantId(req);
-  if (!tenantId) return res.status(401).json({ error: 'Not authenticated' });
-  const token = await requireDelegatedToken(req, res);
-  if (!token) return;
-  const { ipAddress, locationName } = req.body || {};
-  if (!ipAddress) return res.status(400).json({ error: 'ipAddress is required' });
-  try {
-    const result = await caService.blockIpAddress(tenantId, ipAddress, locationName, token);
-    res.json(result);
-  } catch (err) {
-    sendError(res, err);
-  }
-});
+router.post('/block-ip', requirePermission('settings.manage'), caWriteRemoved('block-ip'));
 
 // DELETE /api/identity/block-ip
-router.delete('/block-ip', requirePermission('settings.manage'), async (req, res) => {
-  const tenantId = getTenantId(req);
-  if (!tenantId) return res.status(401).json({ error: 'Not authenticated' });
-  const token = await requireDelegatedToken(req, res);
-  if (!token) return;
-  const { ipAddress, locationName } = req.body || {};
-  if (!ipAddress) return res.status(400).json({ error: 'ipAddress is required' });
-  try {
-    const result = await caService.removeIpBlock(tenantId, ipAddress, locationName, token);
-    res.json(result || { ok: true });
-  } catch (err) {
-    sendError(res, err);
-  }
-});
+router.delete('/block-ip', requirePermission('settings.manage'), caWriteRemoved('unblock-ip'));
 
 // ─────────────────────────────────────────────────────────────────────────
 // MFA / BLOCK USER POLICIES
 // ─────────────────────────────────────────────────────────────────────────
 
 // POST /api/identity/require-mfa
-router.post('/require-mfa', requirePermission('settings.manage'), async (req, res) => {
-  const tenantId = getTenantId(req);
-  if (!tenantId) return res.status(401).json({ error: 'Not authenticated' });
-  const token = await requireDelegatedToken(req, res);
-  if (!token) return;
-  const { userId, policyName } = req.body || {};
-  if (!userId) return res.status(400).json({ error: 'userId is required' });
-  try {
-    const result = await caService.requireMfaForUser(tenantId, userId, policyName, token);
-    res.json(result);
-  } catch (err) {
-    sendError(res, err);
-  }
-});
+router.post('/require-mfa', requirePermission('settings.manage'), caWriteRemoved('require-mfa'));
 
 // POST /api/identity/block-user
-router.post('/block-user', requirePermission('settings.manage'), async (req, res) => {
-  const tenantId = getTenantId(req);
-  if (!tenantId) return res.status(401).json({ error: 'Not authenticated' });
-  const token = await requireDelegatedToken(req, res);
-  if (!token) return;
-  const { userId, policyName } = req.body || {};
-  if (!userId) return res.status(400).json({ error: 'userId is required' });
-  try {
-    const result = await caService.blockUserSignIn(tenantId, userId, policyName, token);
-    res.json(result);
-  } catch (err) {
-    sendError(res, err);
-  }
-});
+router.post('/block-user', requirePermission('settings.manage'), caWriteRemoved('block-user'));
 
 // GET /api/identity/debug-token
 // Shows exactly which permissions are in the service-principal token for this tenant.
@@ -312,9 +285,9 @@ router.get('/debug-token', async (req, res) => {
       caPermissions: {
         read:  hasCaRead,
         write: hasCaWrite,
-        verdict: hasCaRead && hasCaWrite ? '✅ All CA permissions present' :
-                 hasCaRead               ? '⚠️ Read-only — missing Policy.ReadWrite.ConditionalAccess' :
-                                           '❌ Missing CA permissions — check Application (not Delegated) consent'
+        verdict: hasCaWrite ? '⚠️ CA write is still granted — remove Policy.ReadWrite.ConditionalAccess (decision #198)' :
+                 hasCaRead  ? '✅ Read-only CA access, as intended' :
+                              '❌ Missing CA read permission — check Application (not Delegated) consent'
       },
       caApiCall: caCallResult
     });
@@ -371,11 +344,11 @@ router.get('/debug-session-token', async (req, res) => {
       caPermissions: {
         read:  hasCaRead,
         write: hasCaWrite,
-        verdict: hasCaRead && hasCaWrite
-          ? '✅ CA scopes present'
+        verdict: hasCaWrite
+          ? '⚠️ CA write scope still in the token — sign in again (decision #198 removed it)'
           : hasCaRead
-          ? '⚠️ Read-only — Policy.ReadWrite.ConditionalAccess missing from scp'
-          : '❌ CA scopes missing — need fresh login with CA scopes consented'
+          ? '✅ Read-only CA scope, as intended'
+          : '❌ CA read scope missing — sign in again'
       },
       caApiCall: caCallResult
     });

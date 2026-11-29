@@ -541,6 +541,15 @@ export default function ConditionalAccessPage() {
     }
   };
 
+  // Decision #198: CA is read-only. A former write route answers 410 with the steps to do it in Entra.
+  const caMessage = (err: any, fallback: string) => {
+    if (err?.code === 'CA_READ_ONLY') {
+      const steps: string[] = Array.isArray(err.steps) ? err.steps : [];
+      return [err.message, ...steps.map((st, i) => `${i + 1}. ${st}`)].join('\n');
+    }
+    return err?.message || fallback;
+  };
+
   const loadPolicies = async () => {
     setPoliciesLoading(true);
     setPoliciesError('');
@@ -585,6 +594,7 @@ export default function ConditionalAccessPage() {
       setPolicies(prev => prev.map(p => p.id === policy.id ? { ...p, state: newState } : p));
     } catch (err: any) {
       handle403(err);
+      setPoliciesError(caMessage(err, 'Failed to change the policy.'));
     } finally {
       setTogglingId(null);
     }
@@ -598,6 +608,7 @@ export default function ConditionalAccessPage() {
       setPolicies(prev => prev.filter(p => p.id !== id));
     } catch (err: any) {
       handle403(err);
+      setPoliciesError(caMessage(err, 'Failed to delete the policy.'));
     } finally {
       setDeletingId(null);
     }
@@ -618,7 +629,7 @@ export default function ConditionalAccessPage() {
       setBlockIpResult({ ok: true, message: res?.message || 'IP blocked successfully.' });
     } catch (err: any) {
       handle403(err);
-      setBlockIpResult({ ok: false, message: err?.message || 'Failed to block IP.' });
+      setBlockIpResult({ ok: false, message: caMessage(err, 'Failed to block IP.') });
     } finally {
       setBlockIpBusy(false);
     }
@@ -639,7 +650,7 @@ export default function ConditionalAccessPage() {
       setMfaResult({ ok: true, message: res?.message || 'MFA policy applied successfully.' });
     } catch (err: any) {
       handle403(err);
-      setMfaResult({ ok: false, message: err?.message || 'Failed to apply MFA policy.' });
+      setMfaResult({ ok: false, message: caMessage(err, 'Failed to apply MFA policy.') });
     } finally {
       setMfaBusy(false);
     }
@@ -660,7 +671,7 @@ export default function ConditionalAccessPage() {
       setBlockUserResult({ ok: true, message: res?.message || 'User blocked successfully.' });
     } catch (err: any) {
       handle403(err);
-      setBlockUserResult({ ok: false, message: err?.message || 'Failed to block user.' });
+      setBlockUserResult({ ok: false, message: caMessage(err, 'Failed to block user.') });
     } finally {
       setBlockUserBusy(false);
     }
@@ -677,7 +688,7 @@ export default function ConditionalAccessPage() {
       <div className="page-header">
         <div>
           <div className="page-title">Conditional Access</div>
-          <div className="page-subtitle">Manage CA policies, block IPs, enforce MFA, and view named locations</div>
+          <div className="page-subtitle">Review CA policies and named locations. IdentityMonitor only reads them; each action gives your admin the steps to make the change in Entra.</div>
         </div>
       </div>
 
@@ -697,9 +708,9 @@ export default function ConditionalAccessPage() {
         >
           <span style={{ fontSize: 16 }}>ℹ️</span>
           <div style={{ flex: 1, fontSize: 13, color: 'var(--text-secondary)' }}>
-            Conditional Access policies require{' '}
-            <strong>Policy.ReadWrite.ConditionalAccess</strong> permission. If you see errors, go
-            to Settings → re-grant admin consent.
+            IdentityMonitor reads Conditional Access with{' '}
+            <strong>Policy.Read.ConditionalAccess</strong> and never changes it: one wrong policy can lock
+            the whole organisation out. Quick Actions show the steps for your admin to follow in Entra.
           </div>
           <button
             className="btn btn-ghost btn-sm"
@@ -724,8 +735,8 @@ export default function ConditionalAccessPage() {
             color: 'var(--text-secondary)',
           }}
         >
-          <strong>Missing permission:</strong> Policy.ReadWrite.ConditionalAccess — Re-grant
-          admin consent to enable CA management.{' '}
+          <strong>Missing permission:</strong> Policy.Read.ConditionalAccess — Re-grant
+          admin consent so IdentityMonitor can read your policies.{' '}
           <a
             href="/api/auth/admin-consent?returnTo=/identity"
             style={{ color: 'var(--amber-400)', textDecoration: 'underline' }}
@@ -775,7 +786,7 @@ export default function ConditionalAccessPage() {
           )}
 
           {!policiesLoading && policiesError && (
-            <div style={{ color: 'var(--red-critical)', fontSize: 13, padding: '12px 0' }}>
+            <div style={{ color: 'var(--red-critical)', fontSize: 13, padding: '12px 0', whiteSpace: 'pre-line' }}>
               {policiesError}
             </div>
           )}
@@ -922,6 +933,7 @@ export default function ConditionalAccessPage() {
                     padding: '8px 12px',
                     borderRadius: 6,
                     fontSize: 13,
+                    whiteSpace: 'pre-line',
                     background: blockIpResult.ok ? 'rgba(46,204,113,0.12)' : 'rgba(255,59,59,0.12)',
                     border: `1px solid ${blockIpResult.ok ? 'var(--green-clean)' : 'var(--red-critical)'}`,
                     color: blockIpResult.ok ? 'var(--green-clean)' : 'var(--red-critical)',
@@ -976,6 +988,7 @@ export default function ConditionalAccessPage() {
                     padding: '8px 12px',
                     borderRadius: 6,
                     fontSize: 13,
+                    whiteSpace: 'pre-line',
                     background: mfaResult.ok ? 'rgba(46,204,113,0.12)' : 'rgba(255,59,59,0.12)',
                     border: `1px solid ${mfaResult.ok ? 'var(--green-clean)' : 'var(--red-critical)'}`,
                     color: mfaResult.ok ? 'var(--green-clean)' : 'var(--red-critical)',
@@ -1043,6 +1056,7 @@ export default function ConditionalAccessPage() {
                     padding: '8px 12px',
                     borderRadius: 6,
                     fontSize: 13,
+                    whiteSpace: 'pre-line',
                     background: blockUserResult.ok ? 'rgba(46,204,113,0.12)' : 'rgba(255,59,59,0.12)',
                     border: `1px solid ${blockUserResult.ok ? 'var(--green-clean)' : 'var(--red-critical)'}`,
                     color: blockUserResult.ok ? 'var(--green-clean)' : 'var(--red-critical)',

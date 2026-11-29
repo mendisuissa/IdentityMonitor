@@ -135,7 +135,7 @@ async function sendAdminAlert(alert, tenantId, email) {
   // Use the email passed from settings; fall back to env var for backwards compat
   const recipient = email || process.env.ALERT_ADMIN_EMAIL;
   if (!recipient) { console.warn('[Email] No admin email configured — skipping'); return; }
-  if (!tenantId)  { console.warn('[Email] No tenantId — skipping email'); return; }
+  // tenantId is no longer needed to send: mail leaves from our own tenant (decision #198).
 
   await graphService.sendAlertEmail(tenantId, {
     to: recipient,

@@ -416,15 +416,22 @@ async function triggerActions(tenantId, alerts, user, settings) {
       if (!hasCorroboration) {
         console.log(`[Actions] revokeSession blocked for ${user.userPrincipalName || user.id}: only ${(alert.riskFactors || []).length} risk factor(s), need 2+`);
       } else {
+        let revoked = false;
         try {
           await graphService.revokeUserSessions(tenantId, user.id);
           alertsStore.addAction(alert.id, 'sessions_revoked');
-          if (notifyCfg.userNotify && (user.mail || user.userPrincipalName)) {
-            await emailService.sendUserSecurityNotice(user, alert, tenantId);
-            alertsStore.addAction(alert.id, 'user_notified');
-          }
+          revoked = true;
         } catch (err) {
           console.error('[Actions] Revoke failed:', err.message);
+        }
+        // The notice is separate, so a mail failure is not logged as a failed revoke.
+        if (revoked && notifyCfg.userNotify && (user.mail || user.userPrincipalName)) {
+          try {
+            await emailService.sendUserSecurityNotice(user, alert, tenantId);
+            alertsStore.addAction(alert.id, 'user_notified');
+          } catch (err) {
+            console.error('[Actions] User notice email failed:', err.message);
+          }
         }
       }
     }

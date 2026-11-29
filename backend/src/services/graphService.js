@@ -294,9 +294,18 @@ async function getAllPrivilegedSignIns(tenantId, hoursBack) {
 }
 
 // ─── Send alert email via Graph ────────────────────────────────────────────
+// Mail leaves from OUR tenant (ALERT_SENDER_TENANT_ID), never from the customer's: the product
+// no longer asks customers for Mail.Send (owner decision #198, 29.11.2026). `tenantId` is the
+// customer the alert is about and is kept for the callers; it is not used to send.
 async function sendAlertEmail(tenantId, { to, subject, body }) {
-  const client      = await getClientForTenant(tenantId);
-  const senderEmail = process.env.ALERT_SENDER_EMAIL;
+  const senderTenant = process.env.ALERT_SENDER_TENANT_ID || process.env.TENANT_ID;
+  const senderEmail  = process.env.ALERT_SENDER_EMAIL;
+  if (!senderTenant || !senderEmail) {
+    const err = new Error('Alert email is not configured: set ALERT_SENDER_TENANT_ID (or TENANT_ID) and ALERT_SENDER_EMAIL (a mailbox in our own tenant).');
+    err.code = 'ALERT_EMAIL_NOT_CONFIGURED';
+    throw err;
+  }
+  const client = await getClientForTenant(senderTenant);
 
   const message = {
     subject,
