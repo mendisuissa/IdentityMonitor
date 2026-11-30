@@ -829,6 +829,30 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
   const [historyStats, setHistoryStats] = useState<any>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  // Pilot group (decision #198): every fix installs on this Entra group only
+  const [pilotGroup, setPilotGroup] = useState<{ id: string | null; name: string | null }>({ id: null, name: null });
+  const [pilotInput, setPilotInput] = useState('');
+  const [savingPilot, setSavingPilot] = useState(false);
+  const [pilotMessage, setPilotMessage] = useState('');
+  useEffect(() => {
+    api.getPilotGroup()
+      .then((r: any) => setPilotGroup({ id: r?.pilotGroupId || null, name: r?.pilotGroupName || null }))
+      .catch(() => {});
+  }, []);
+  async function savePilotGroup() {
+    setSavingPilot(true);
+    setPilotMessage('');
+    try {
+      const r: any = await api.setPilotGroup(pilotInput.trim());
+      setPilotGroup({ id: r?.pilotGroupId || null, name: r?.pilotGroupName || null });
+      setPilotInput('');
+      setPilotMessage('Pilot group saved.');
+    } catch (err: any) {
+      setPilotMessage(err?.message || 'Could not save the pilot group.');
+    } finally {
+      setSavingPilot(false);
+    }
+  }
   // Auto-remediation tab
   const [autoStatus, setAutoStatus] = useState<any>(null);
   const [autoTriggering, setAutoTriggering] = useState(false);
@@ -1223,6 +1247,12 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
       return;
     }
 
+    const fixName = resolvedFinding?.displayProductName || resolvedFinding?.productName || resolvedFinding?.cveId || 'this fix';
+    const target = isWebapp
+      ? `the pilot group${pilotGroup.name ? ` "${pilotGroup.name}"` : ''}`
+      : `${deviceIds.length || resolvedNames.length} device(s)`;
+    if (!window.confirm(`Apply ${fixName} to ${target}?\n\nThis changes devices in your tenant. Every change is recorded in Remediation History.`)) return;
+
     setExecuting(true);
     setError('');
     setTechnicalError('');
@@ -1240,6 +1270,7 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
       const result = await api.executeRemediation({
         tenantId,
         approvalId: 'apr-ui-001',
+        confirm: true,
         devices: deviceIds,
         finding: {
           ...resolvedFinding,
@@ -1252,7 +1283,6 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
           deviceIds,
           targetDeviceIds: deviceIds,
           affectedDeviceNames: resolvedNames,
-          deployToAllDevices: isWebapp && !resolvedNames.length && !deviceIds.length,
           suggestedWingetId: resolvedFinding.suggestedWingetId || undefined,
           policyTarget,
           scriptName: getEffectiveScriptName(),
@@ -1311,6 +1341,12 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
       resolvedNames = await ensureAffectedMachinesLoaded();
     }
     const deviceIds = toCsvLines(deviceIdsText);
+    const count = deviceIds.length || resolvedNames.length;
+    if (!count) {
+      setError('Choose the devices first. Open Exposed devices or enter Microsoft Entra device IDs.');
+      return;
+    }
+    if (!window.confirm(`Install the latest ${updateNowType} update on ${count} device(s) now, ahead of your update rings?\n\nThis changes devices in your tenant. Every change is recorded in Remediation History.`)) return;
     setExecutingUpdateNow(true);
     setError('');
     setTechnicalError('');
@@ -1318,6 +1354,7 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
       const result = await api.executeRemediation({
         tenantId,
         approvalId: 'apr-ui-updatenow',
+        confirm: true,
         devices: deviceIds,
         finding: {
           ...selectedFinding,
@@ -2149,7 +2186,7 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
                       {isWindowsUpdateFinding && (
                         <div className="update-now-panel">
                           <h4>🔄 Immediate Update</h4>
-                          <p>Push update directly to device — bypasses rings</p>
+                          <p>Installs the update on the selected devices now, ahead of your update rings. You confirm before it runs.</p>
                           <div className="update-now-radio-row">
                             <label>
                               <input type="radio" name="updateNowType" value="security" checked={updateNowType === 'security'} onChange={() => setUpdateNowType('security')} />
@@ -2191,6 +2228,24 @@ export default function RemediationPage({ tenantId, tenantName }: Props) {
                               </div>
                             );
                           })()}
+                        </div>
+                      )}
+
+                      {isWebappExecutor && (
+                        <div className="plan-form-grid">
+                          <label className="span-2">
+                            <span>Pilot group</span>
+                            {pilotGroup.id ? (
+                              <small>Fixes install on <strong>{pilotGroup.name || pilotGroup.id}</strong> only, never on every device. To change it, paste another group's Object ID.</small>
+                            ) : (
+                              <small>Create an Entra group with a few test devices and paste its Object ID. Fixes install on this group only, never on every device.</small>
+                            )}
+                            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                              <input value={pilotInput} onChange={(e) => setPilotInput(e.target.value)} placeholder="Entra group Object ID" style={{ flex: 1 }} />
+                              <button className="btn btn-secondary" onClick={savePilotGroup} disabled={savingPilot || !pilotInput.trim()}>{savingPilot ? 'Saving…' : 'Save'}</button>
+                            </div>
+                            {pilotMessage && <small>{pilotMessage}</small>}
+                          </label>
                         </div>
                       )}
 

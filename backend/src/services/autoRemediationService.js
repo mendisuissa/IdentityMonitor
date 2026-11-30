@@ -15,6 +15,7 @@ const { listTenantVulnerabilities, enrichTenantVulnerability } = require('./tena
 const { enrichFinding, classifyFinding }                       = require('./remediationCatalog');
 const { executeApplicationRemediation, getExternalHealth }     = require('./webappExecutionClient');
 const { executeNativeRemediation }                             = require('./nativeRemediationExecutor');
+const { getPilotGroupId }                                      = require('./remediationGuard');
 const { saveRemediationRecord, getRecentSuccessForCve, getRecentAttemptForCve } = require('./remediationHistoryStore');
 const { sendRemediationNotification }                          = require('./emailService');
 const tenantRegistry                                           = require('./tenantRegistry');
@@ -26,7 +27,8 @@ const ENABLED           = () => process.env.AUTO_REMEDIATION_ENABLED === 'true';
 const INTERVAL_MS       = () => Math.max(5, Number(process.env.AUTO_REMEDIATION_INTERVAL_MINUTES || 60)) * 60 * 1000;
 const MAX_PER_RUN       = () => Math.max(1, Math.min(Number(process.env.AUTO_REMEDIATION_MAX_PER_RUN || 10), 50));
 const APPROVAL_TIMEOUT  = () => Math.max(1, Number(process.env.AUTO_REMEDIATION_APPROVAL_MINUTES || 5)) * 60 * 1000;
-const REQUIRE_APPROVAL  = () => process.env.AUTO_REMEDIATION_REQUIRE_APPROVAL !== 'false'; // default true
+// Decision #198: every fix needs an approval. The old AUTO_REMEDIATION_REQUIRE_APPROVAL=false switch is gone.
+const REQUIRE_APPROVAL  = () => true;
 
 let _timer   = null;
 let _running = false;
@@ -236,12 +238,12 @@ async function remediateTenant(tenantId, options = {}) {
     // setting for every severity, matching what its name promises.
     if (REQUIRE_APPROVAL()) {
       console.log(`[AutoRemediation] ${tenantId} ${cveId} — ${vuln.severity || 'unknown'} severity CVE, requesting Telegram approval`);
-      let decision = 'approved';
+      let decision = 'skipped';
       try {
         decision = await telegramService.requestCveApproval(tenantId, cveId, enriched, APPROVAL_TIMEOUT());
       } catch (err) {
         console.error(`[AutoRemediation] Approval request failed for ${cveId}:`, err.message);
-        decision = 'approved'; // fail-open
+        decision = 'skipped'; // fail closed: no answer is not an approval
       }
       if (decision === 'skipped') {
         summary.skipped++;
@@ -288,22 +290,28 @@ async function remediateTenant(tenantId, options = {}) {
           message = `Webapp unreachable (${health.error || 'health check failed'}) — will retry next run.`;
           summary.skipped++;
         } else {
-          result  = await executeApplicationRemediation({
-            tenantId,
-            approvalId: `auto-${cveId}-${Date.now()}`,
-            finding: enrichedDeep,
-            devices: [],
-            plan: { executor: 'webapp' },
-            options: {
-              deployToAllDevices:  true,
-              assignToAllDevices:  true,
-              suggestedWingetId:   enrichedDeep.suggestedWingetId || undefined,
-            },
-          });
-          const ok = result?.ok !== false && result?.status !== 'failed';
-          status  = ok ? 'success' : 'failed';
-          message = result?.message || (ok ? 'Deployed via WinGet to All Devices.' : 'Deployment failed.');
-          if (ok) summary.success++; else summary.failed++;
+          const pilotGroupId = await getPilotGroupId(tenantId);
+          if (!pilotGroupId) {
+            status  = 'skipped';
+            message = 'No pilot group is set for this tenant, so nothing was installed.';
+            summary.skipped++;
+          } else {
+            result  = await executeApplicationRemediation({
+              tenantId,
+              approvalId: `auto-${cveId}-${Date.now()}`,
+              finding: enrichedDeep,
+              devices: [],
+              plan: { executor: 'webapp' },
+              pilotGroupId,
+              options: {
+                suggestedWingetId:   enrichedDeep.suggestedWingetId || undefined,
+              },
+            });
+            const ok = result?.ok !== false && result?.status !== 'failed';
+            status  = ok ? 'success' : 'failed';
+            message = result?.message || (ok ? 'Deployed via WinGet to the pilot group.' : 'Deployment failed.');
+            if (ok) summary.success++; else summary.failed++;
+          }
         }
 
       } else if (category === 'windows-update' || category === 'platform') {

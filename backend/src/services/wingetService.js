@@ -160,11 +160,12 @@ async function waitForPublished(accessToken, appId, { timeoutMs = 90000, interva
   return { published: false, publishingState: 'pending' };
 }
 
-async function assignToAllDevices(accessToken, appId, installIntent = 'required') {
+// Decision #198: a fix is installed on the customer's pilot group, never on All Devices.
+async function assignToGroup(accessToken, appId, groupId, installIntent = 'required') {
   return graphPost(accessToken, `/beta/deviceAppManagement/mobileApps/${appId}/assignments`, {
     '@odata.type': '#microsoft.graph.mobileAppAssignment',
     intent: installIntent,
-    target: { '@odata.type': '#microsoft.graph.allDevicesAssignmentTarget' },
+    target: { '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId },
   });
 }
 
@@ -221,7 +222,7 @@ function resolveWingetId(finding) {
  * @param {object} finding  — normalized finding from Defender
  * @returns {{ ok, message, appId?, wingetId?, displayName?, publishingState? }}
  */
-async function deployRemediationForFinding(tenantId, finding) {
+async function deployRemediationForFinding(tenantId, finding, { pilotGroupId = null } = {}) {
   // 1. Resolve WinGet ID
   const resolved = resolveWingetId(finding);
   if (!resolved.ok) {
@@ -284,11 +285,11 @@ async function deployRemediationForFinding(tenantId, finding) {
     ({ published, publishingState } = await waitForPublished(accessToken, appId));
   }
 
-  // 5. Assign to All Devices
+  // 5. Assign to the pilot group only (decision #198)
   let assigned = false;
-  if (published) {
+  if (published && pilotGroupId) {
     try {
-      await assignToAllDevices(accessToken, appId);
+      await assignToGroup(accessToken, appId, pilotGroupId);
       assigned = true;
     } catch (err) {
       console.error('[wingetService] assignment failed:', err.message);
@@ -304,11 +305,14 @@ async function deployRemediationForFinding(tenantId, finding) {
     publisher,
     publishingState: published ? 'published' : publishingState,
     assigned,
+    assignmentTarget: assigned ? { type: 'pilot-group', groupId: pilotGroupId } : null,
     timedOut: !published,
     message: assigned
-      ? `WinGet app "${displayName}" (${wingetId}) ${alreadyExisted ? 'already in Intune — re-assigned' : 'created and assigned'} to All Devices.`
-      : published
-        ? `WinGet app "${displayName}" ${alreadyExisted ? 'already exists' : 'created'} and published. Assignment failed — assign manually in Intune.`
+      ? `WinGet app "${displayName}" (${wingetId}) ${alreadyExisted ? 'already in Intune — re-assigned' : 'created and assigned'} to the pilot group.`
+      : published && !pilotGroupId
+        ? `WinGet app "${displayName}" ${alreadyExisted ? 'already exists' : 'created'} and published, and not assigned: no pilot group is set.`
+        : published
+        ? `WinGet app "${displayName}" ${alreadyExisted ? 'already exists' : 'created'} and published. Assignment to the pilot group failed — assign it in Intune.`
         : `WinGet app "${displayName}" ${alreadyExisted ? 'already exists' : 'created'}. Intune is still publishing it (assignment pending).`,
   };
 }
