@@ -56,17 +56,17 @@ Azure App Service
 |---|---|---|
 | `AuditLog.Read.All` | Application | Read sign-in logs |
 | `Directory.Read.All` | Application | List directory roles & members |
-| `Mail.Send` | Application | Send alert emails |
 | `User.Read.All` | Application | Read user details |
 | `RoleManagement.Read.Directory` | Application | Read role assignments |
 | `UserAuthenticationMethod.ReadWrite.All` | Application | MFA enforcement (optional) |
 | `Policy.Read.All` | Application | Read Conditional Access policies |
-| `Policy.ReadWrite.ConditionalAccess` | Application | Create / modify / delete CA policies (Phase 3) |
 | `DeviceManagementManagedDevices.ReadWrite.All` | Application | Intune device actions (wipe, lock, reset) |
 
 > Click **Grant admin consent** for all permissions.
 
-> **Note — Conditional Access permissions:** In the Azure portal, search for `Policy.ReadWrite.ConditionalAccess` under *Microsoft Graph → Application permissions*. This is the correct permission name (sometimes referenced as `ConditionalAccessPolicy.ReadWrite.All` in older docs). After adding it, you must click **Grant admin consent** again.
+> **Removed by decision #198 (29.11.2026):** `Policy.ReadWrite.ConditionalAccess` and `Mail.Send`. IdentityMonitor reads Conditional Access and never changes it; for each action it shows the admin the steps to do in Entra. Alert mail is sent from a mailbox in **our own** tenant (`ALERT_SENDER_TENANT_ID`, or `TENANT_ID`, plus `ALERT_SENDER_EMAIL`), so the app needs `Mail.Send` only in that tenant, and customers are never asked for it. Remove both permissions from the app registration.
+
+> **Note — Conditional Access:** only `Policy.Read.All` / `Policy.Read.ConditionalAccess` are needed. Do not add `Policy.ReadWrite.ConditionalAccess`.
 
 ### 3. Create Client Secret
 
@@ -156,4 +156,4 @@ Push to `main` branch — GitHub Actions handles the rest.
 - Baseline is built in-memory and resets on app restart. For production persistence, replace `alertsStore.js` with Azure Table Storage or CosmosDB.
 - The cron scan runs every 15 minutes and checks the last 48 hours of sign-in data.
 - Sign-in logs require an Entra ID P1 or P2 license.
-- `Mail.Send` requires the sender mailbox (`ALERT_SENDER_EMAIL`) to exist in the tenant.
+- Alert mail is sent from `ALERT_SENDER_EMAIL` in our own tenant (`ALERT_SENDER_TENANT_ID`, or `TENANT_ID`), never from the customer's tenant.

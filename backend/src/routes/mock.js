@@ -349,10 +349,10 @@ function checkEmailConfig() {
   const issues = [];
   if (!process.env.ALERT_SENDER_EMAIL) issues.push('ALERT_SENDER_EMAIL is not set');
   if (!process.env.ALERT_ADMIN_EMAIL)  issues.push('ALERT_ADMIN_EMAIL is not set');
-  if (!process.env.CLIENT_ID)          issues.push('CLIENT_ID is not set (needed for Mail.Send)');
+  if (!process.env.CLIENT_ID)          issues.push('CLIENT_ID is not set');
   if (!process.env.CLIENT_SECRET)      issues.push('CLIENT_SECRET is not set');
-  if (!process.env.TENANT_ID)          issues.push('TENANT_ID is not set');
-  return issues.length > 0 ? 'Config issues: ' + issues.join(', ') : 'Config looks OK — check Graph API permissions (Mail.Send)';
+  if (!process.env.ALERT_SENDER_TENANT_ID && !process.env.TENANT_ID) issues.push('ALERT_SENDER_TENANT_ID (or TENANT_ID) is not set — mail is sent from our own tenant');
+  return issues.length > 0 ? 'Config issues: ' + issues.join(', ') : 'Config looks OK — check that our own tenant granted Mail.Send to the app (customers are never asked for it)';
 }
 
 module.exports = router;
