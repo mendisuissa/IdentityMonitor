@@ -524,6 +524,7 @@ export const api = {
   executeRemediation: (body: {
     tenantId?: string;
     approvalId?: string;
+    confirm?: boolean;
     devices?: string[];
     finding: any;
     plan: any;
@@ -544,6 +545,15 @@ export const api = {
     apiFetch<any>('/remediation/execute', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  getPilotGroup: () =>
+    apiFetch<any>('/remediation/pilot-group'),
+
+  setPilotGroup: (pilotGroupId: string) =>
+    apiFetch<any>('/remediation/pilot-group', {
+      method: 'PUT',
+      body: JSON.stringify({ pilotGroupId }),
     }),
 
   getRemediationHistory: (params?: { limit?: number }) => {

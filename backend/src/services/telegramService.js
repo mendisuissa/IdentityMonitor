@@ -388,7 +388,8 @@ async function sendNewCveAlert(tenantId, newCves) {
 async function requestCveApproval(tenantId, cveId, cveData, timeoutMs = 5 * 60 * 1000) {
   const token  = TELEGRAM_BOT_TOKEN;
   const chatId = TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return 'approved'; // no bot → proceed automatically
+  // Decision #198: no approval channel means no approval. Never proceed on silence.
+  if (!token || !chatId) return 'skipped';
 
   const key       = shortId();
   const prod      = escMd(cveData.displayProductName || cveData.productName || '?');
@@ -425,10 +426,11 @@ async function requestCveApproval(tenantId, cveId, cveData, timeoutMs = 5 * 60 *
       body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'MarkdownV2', reply_markup: keyboard })
     });
     const data = await res.json();
-    if (data.ok) messageId = data.result.message_id;
+    if (!data.ok) return 'skipped'; // the admin never saw the question
+    messageId = data.result.message_id;
   } catch (err) {
     console.error('[Telegram] requestCveApproval send error:', err.message);
-    return 'approved'; // can't send → proceed
+    return 'skipped'; // can't ask → don't act
   }
 
   return new Promise((resolve) => {

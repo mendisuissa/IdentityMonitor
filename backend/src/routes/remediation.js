@@ -16,6 +16,10 @@ const { BUILT_IN_POLICY_TEMPLATES, getRecommendedPolicyTemplates } = require('..
 const { saveRemediationRecord, getRemediationHistory, getRemediationStats } = require('../services/remediationHistoryStore');
 const { sendRemediationNotification } = require('../services/emailService');
 const autoRemediationService = require('../services/autoRemediationService');
+const { requirePermission, getActor } = require('../services/accessControl');
+const { assertNotAllDevices, getPilotGroupId, pilotGroupRequired, isGuid } = require('../services/remediationGuard');
+const settingsService = require('../services/settingsService');
+const { getClientForTenant } = require('../services/graphService');
 
 const router = express.Router();
 
@@ -235,10 +239,17 @@ router.post('/plan', async (req, res) => {
   }
 });
 
-router.post('/execute', async (req, res) => {
+// Decision #198: a fix runs only when an admin (alerts.approve) confirms that exact fix,
+// only on explicit devices or the pilot group, never on every device.
+router.post('/execute', requirePermission('alerts.approve'), async (req, res) => {
   try {
     const tenantId = getTenantIdFromRequest(req);
-    const { approvalId = null, finding = {}, devices = [], plan = {}, options = {} } = req.body || {};
+    const { approvalId = null, finding = {}, devices = [], plan = {}, options = {}, confirm = false } = req.body || {};
+    if (confirm !== true) {
+      return res.status(428).json({ ok: false, code: 'CONFIRM_REQUIRED', error: 'Approve this fix first. IdentityMonitor changes devices only after an admin confirms the fix.' });
+    }
+    assertNotAllDevices(options);
+    const approvedBy = getActor(req);
     const enrichedFinding = enrichFinding(finding);
     const classification = enrichedFinding.classification || classifyFinding(enrichedFinding);
 
@@ -254,7 +265,7 @@ router.post('/execute', async (req, res) => {
         status, message,
         executor:    'manual',
         triggeredBy: 'ui',
-        result,
+        result: { ...(result || {}), approvedBy },
       }).then(record => {
         if (record && (status === 'success' || status === 'failed')) {
           sendRemediationNotification(record, tenantId).catch(() => {});
@@ -263,10 +274,12 @@ router.post('/execute', async (req, res) => {
     }
 
     if (plan.executor === 'local-winget' || plan.executor === 'webapp' || classification.type === 'application') {
+      const pilotGroupId = await getPilotGroupId(tenantId);
+      if (!pilotGroupId) throw pilotGroupRequired();
       // Fire-and-forget: start deployment, respond immediately to avoid Azure 230s gateway timeout
       res.json({ ok: true, tenantId, approvalId, forwardedTo: 'local-winget', status: 'in-progress', message: 'Deployment started — check remediation history for result.' });
 
-      executeApplicationRemediation({ tenantId, approvalId, finding: enrichedFinding, devices, plan, options })
+      executeApplicationRemediation({ tenantId, approvalId, finding: enrichedFinding, devices, plan, options, pilotGroupId })
         .then(result => {
           const ok = result?.ok !== false && result?.status !== 'failed';
           saveHistory(ok ? 'success' : 'failed', result?.message || '', result);
@@ -313,9 +326,42 @@ router.post('/execute', async (req, res) => {
     return res.status(error.status || 500).json({
       ok: false,
       error: error.message,
+      ...(error.code ? { code: error.code } : {}),
       details: error.details || null,
       ...(error.needsConsent ? { needsConsent: true } : {})
     });
+  }
+});
+
+// ── Pilot group (decision #198) ───────────────────────────────────────────────
+// The Entra group a fix is installed on. The customer creates it and picks it here.
+router.get('/pilot-group', async (req, res) => {
+  try {
+    const tenantId = getTenantIdFromRequest(req);
+    const settings = await settingsService.getSettingsAsync(tenantId);
+    const r = settings?.remediation || {};
+    return res.json({ ok: true, pilotGroupId: r.pilotGroupId || null, pilotGroupName: r.pilotGroupName || null });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
+
+router.put('/pilot-group', requirePermission('settings.manage'), async (req, res) => {
+  try {
+    const tenantId = getTenantIdFromRequest(req);
+    const groupId = String(req.body?.pilotGroupId || '').trim();
+    if (!isGuid(groupId)) return res.status(400).json({ ok: false, code: 'INVALID_GROUP_ID', error: 'Paste the Object ID of an Entra group (a GUID).' });
+    let group;
+    try {
+      const client = await getClientForTenant(tenantId);
+      group = await client.api(`/groups/${groupId}`).select('id,displayName').get();
+    } catch (err) {
+      return res.status(400).json({ ok: false, code: 'GROUP_NOT_FOUND', error: 'No Entra group with this Object ID was found in your tenant.' });
+    }
+    await settingsService.saveSettingsAsync(tenantId, { remediation: { pilotGroupId: group.id, pilotGroupName: group.displayName || '', pilotGroupSetBy: getActor(req), pilotGroupSetAt: new Date().toISOString() } });
+    return res.json({ ok: true, pilotGroupId: group.id, pilotGroupName: group.displayName || '' });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message });
   }
 });
 
@@ -360,7 +406,7 @@ router.get('/auto-remediation/status', async (req, res) => {
 
 // Fire-and-forget: return a jobId immediately, run in background.
 // Azure App Service has a 230s gateway timeout so we cannot await the full run.
-router.post('/auto-remediation/trigger', async (req, res) => {
+router.post('/auto-remediation/trigger', requirePermission('alerts.approve'), async (req, res) => {
   try {
     const tenantId = getTenantIdFromRequest(req);
     const jobId = `${Date.now()}-${Math.random().toString(36).substr(2, 8)}`;

@@ -114,7 +114,7 @@ async function executeApplicationRemediation(payload) {
     suggestedWingetId: finding.suggestedWingetId || options.wingetId || options.suggestedWingetId || null,
   };
 
-  const result = await deployRemediationForFinding(tenantId, enrichedFinding);
+  const result = await deployRemediationForFinding(tenantId, enrichedFinding, { pilotGroupId: payload.pilotGroupId || null });
 
   if (!result.ok) {
     const err = new Error(result.message);
@@ -137,7 +137,7 @@ async function executeApplicationRemediation(payload) {
       { step: 'resolve',  status: 'ok', detail: `Package: ${result.wingetId}` },
       { step: 'create',   status: 'ok', detail: `Intune app ID: ${result.appId}` },
       { step: 'publish',  status: result.timedOut ? 'pending' : 'ok', detail: result.publishingState },
-      { step: 'assign',   status: result.assigned ? 'ok' : 'pending', detail: result.assigned ? 'All Devices' : 'pending' },
+      { step: 'assign',   status: result.assigned ? 'ok' : 'pending', detail: result.assigned ? 'Pilot group' : 'pending' },
     ],
   };
 }

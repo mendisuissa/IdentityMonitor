@@ -1,5 +1,6 @@
 require('isomorphic-fetch');
 const { getClientForTenant } = require('./graphService');
+const { unsignedScriptBlocked } = require('./remediationGuard');
 
 const GRAPH_BETA_BASE = 'https://graph.microsoft.com/beta';
 const graphTokenCache = new Map();
@@ -313,20 +314,14 @@ async function findExistingDeviceManagementScript(tenantId, displayName) {
   }
 }
 
-async function createDeviceManagementScript(tenantId, displayName, scriptContent) {
-  const fileName = displayName.replace(/[^a-zA-Z0-9_\- ]/g, '').replace(/\s+/g, '_').replace(/_+/g, '_').substring(0, 64) + '.ps1';
-  const scriptContentBase64 = Buffer.from(scriptContent, 'utf8').toString('base64');
-  return graphBetaRequest(tenantId, '/deviceManagement/deviceManagementScripts', {
-    method: 'POST',
-    body: { displayName, description: `Auto-created by IdentityMonitor remediation — ${new Date().toISOString()}`, scriptContent: scriptContentBase64, runAsAccount: 'system', enforceSignatureCheck: false, runAs32Bit: false, fileName },
-  });
+// Decision #198: IdentityMonitor no longer uploads its own PowerShell scripts (they ran as SYSTEM
+// with the signature check turned off) and never assigns a script to every device.
+async function createDeviceManagementScript() {
+  throw unsignedScriptBlocked();
 }
 
-async function assignDeviceManagementScriptAllDevices(tenantId, scriptId) {
-  return graphBetaRequest(tenantId, `/deviceManagement/deviceManagementScripts/${scriptId}/assign`, {
-    method: 'POST',
-    body: { deviceManagementScriptAssignments: [{ target: { '@odata.type': '#microsoft.graph.allDevicesAssignmentTarget' } }] },
-  });
+async function assignDeviceManagementScriptAllDevices() {
+  throw unsignedScriptBlocked();
 }
 
 async function listTenantDeviceScripts(tenantId) {
@@ -699,7 +694,7 @@ async function executeScriptRemediation({ tenantId, finding = {}, options = {} }
       notes: options.notes || ''
     };
   } catch (scriptErr) {
-    if (scriptErr?.needsConsent) throw scriptErr;
+    if (scriptErr?.needsConsent || scriptErr?.code === 'UNSIGNED_SCRIPT_BLOCKED') throw scriptErr;
     return {
       queued: false,
       supported: false,
