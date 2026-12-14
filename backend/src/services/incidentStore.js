@@ -44,12 +44,9 @@ function saveAuditBaseline(tenantId, userId, auditBaseline) {
   const profile = _baselineCache.get(k) || _emptyBaseline(userId);
   const next    = { ...profile, auditBaseline };
   _baselineCache.set(k, next);
-  // Best-effort persist alongside the sign-in baseline
-  tableStorage.saveBaseline(tenantId, userId, {
-    knownIPs: next.knownIPs, knownCountries: next.knownCountries,
-    knownDevices: next.knownDevices, recentSignIns: next.recentSignIns,
-    auditBaseline, lastUpdated: new Date().toISOString(),
-  }).catch(e => console.warn('[IncidentStore] saveAuditBaseline persist error:', e.message));
+  // In memory only. This used to write the baseline row too, once per user per minute, but
+  // tableStorage.saveBaseline has no audit field, so the write stored the sign-in fields again and
+  // never the audit baseline (IdentityMonitor#60).
 }
 
 const _baselineCache = new Map();
@@ -63,6 +60,35 @@ async function _fetchBaselineAsync(tenantId, userId) {
     _baselineCache.set(k, profile);
     return profile;
   } catch { return _emptyBaseline(userId); }
+}
+
+// Every 60 s scan replays the last 48 h of sign-ins. Writing the baseline row for each of them, new
+// or not, was 28 Table writes a minute with nothing to say, and each one is logged by Application
+// Insights (IdentityMonitor#60). Now updateBaselineProfile only notes sign-ins that are not stored
+// yet, and the scan calls flushBaselineProfile once per user when it is done: one write of the final
+// profile if there was a new sign-in, none otherwise. _baselineCache, which the scan scores against,
+// is updated exactly as before.
+const SEEN_SIGNINS_MAX = 5000;        // per user; far above a 48 h window
+const _persistedSignIns = new Map();  // key → Set of sign-in ids already in the stored row's history
+const _unsavedSignIns = new Map();    // key → Set of sign-in ids waiting for the next flush
+
+async function flushBaselineProfile(tenantId, userId) {
+  const k = `${tenantId}:${userId}`;
+  const ids = _unsavedSignIns.get(k);
+  if (!ids) return false;
+  _unsavedSignIns.delete(k);
+  try {
+    await tableStorage.saveBaseline(tenantId, userId, _baselineCache.get(k));
+  } catch (err) {
+    // Not marked as stored, so the next cycle's replay writes it.
+    console.error('[IncidentStore] saveBaseline error:', err.message);
+    return false;
+  }
+  const seen = _persistedSignIns.get(k) || new Set();
+  for (const id of ids) seen.add(id);
+  while (seen.size > SEEN_SIGNINS_MAX) seen.delete(seen.values().next().value);
+  _persistedSignIns.set(k, seen);
+  return true;
 }
 
 function updateBaselineProfile(tenantId, userId, signIn, options = {}) {
@@ -105,8 +131,10 @@ function updateBaselineProfile(tenantId, userId, signIn, options = {}) {
   };
   _baselineCache.set(k, next);
 
-  // Persist to tableStorage baselines table
-  tableStorage.saveBaseline(tenantId, userId, next).catch(err => console.error('[IncidentStore] saveBaseline error:', err.message));
+  if (!_persistedSignIns.get(k)?.has(signIn.id)) {
+    if (!_unsavedSignIns.has(k)) _unsavedSignIns.set(k, new Set());
+    _unsavedSignIns.get(k).add(signIn.id);
+  }
   return next;
 }
 
@@ -246,4 +274,4 @@ function buildInvestigation(tenantId, alert, workflow) {
   };
 }
 
-module.exports = { getBaselineProfile, updateBaselineProfile, getAuditBaseline, saveAuditBaseline, recordIncident, recordResolution, getIncident, buildInvestigation };
+module.exports = { getBaselineProfile, updateBaselineProfile, flushBaselineProfile, getAuditBaseline, saveAuditBaseline, recordIncident, recordResolution, getIncident, buildInvestigation };
