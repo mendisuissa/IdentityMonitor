@@ -388,3 +388,39 @@ test('a steady-state scan cycle (nothing new) reads one settings row and nothing
   console.log(`[199] steady scan: ${summary(r.mine)}`);
   assert.ok(reads.length <= 1, `${reads.length} reads in a scan with nothing new: ${summary(reads)}`);
 });
+
+// ── Baseline writes (IdentityMonitor#60) ────────────────────────────────────────────────────
+const baselineWrites = (m) => m.calls.filter(ofTenant(SCAN)).filter((c) => c.table === 'baselines' && c.op === 'upsertEntity').length;
+
+test('a scan cycle with no new sign-in writes no baseline row', async () => {
+  await runFirstScan();
+  advance(61 * 1000);
+  await measure(() => anomalyService.runFullScan(SCAN));
+  advance(61 * 1000);
+  const m = await measure(() => anomalyService.runFullScan(SCAN));
+  assert.strictEqual(baselineWrites(m), 0, `${baselineWrites(m)} baseline writes for ${USERS * SIGNINS_PER_USER} sign-ins already stored`);
+});
+
+test('a new sign-in is written; many that arrive together share a few writes', async () => {
+  const incidentStore = require('../src/services/incidentStore');
+  const signIn = (id) => ({ id, createdDateTime: '2026-11-10T10:00:00Z', ipAddress: '198.51.100.7', location: { countryOrRegion: 'NL' }, deviceDetail: {}, status: { errorCode: 0 } });
+  const add = (ids) => measure(async () => { for (const id of ids) incidentStore.updateBaselineProfile(SCAN, 'budget-user', signIn(id)); });
+
+  const m = await add(Array.from({ length: 200 }, (_, i) => `b-${i}`));
+  assert.ok(baselineWrites(m) >= 1 && baselineWrites(m) <= 2, `${baselineWrites(m)} writes for 200 sign-ins of one user`);
+  const stored = await tableStorage.getBaseline(SCAN, 'budget-user');
+  assert.strictEqual(stored.recentSignIns.at(-1).id, 'b-199', 'the stored row is the latest profile');
+  assert.strictEqual(baselineWrites(await add(['b-5', 'b-199'])), 0, 'a replayed sign-in is not written again');
+  assert.strictEqual(baselineWrites(await add(['b-200'])), 1, 'a new sign-in is written');
+});
+
+test('a baseline write that failed is tried again in the next cycle', async () => {
+  const incidentStore = require('../src/services/incidentStore');
+  const real = tableStorage.saveBaseline;
+  const signIn = { id: 'retry-1', createdDateTime: '2026-11-10T10:00:00Z', ipAddress: '198.51.100.8', status: { errorCode: 0 } };
+  const go = () => measure(async () => { incidentStore.updateBaselineProfile(SCAN, 'retry-user', signIn); });
+  tableStorage.saveBaseline = async () => { throw new Error('storage is down'); };
+  try { await go(); } finally { tableStorage.saveBaseline = real; }
+  assert.strictEqual(baselineWrites(await go()), 1);
+  assert.strictEqual(baselineWrites(await go()), 0);
+});

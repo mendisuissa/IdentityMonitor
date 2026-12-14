@@ -44,12 +44,9 @@ function saveAuditBaseline(tenantId, userId, auditBaseline) {
   const profile = _baselineCache.get(k) || _emptyBaseline(userId);
   const next    = { ...profile, auditBaseline };
   _baselineCache.set(k, next);
-  // Best-effort persist alongside the sign-in baseline
-  tableStorage.saveBaseline(tenantId, userId, {
-    knownIPs: next.knownIPs, knownCountries: next.knownCountries,
-    knownDevices: next.knownDevices, recentSignIns: next.recentSignIns,
-    auditBaseline, lastUpdated: new Date().toISOString(),
-  }).catch(e => console.warn('[IncidentStore] saveAuditBaseline persist error:', e.message));
+  // In memory only. This used to write the baseline row too, once per user per minute, but
+  // tableStorage.saveBaseline has no audit field, so the write stored the sign-in fields again and
+  // never the audit baseline (IdentityMonitor#60).
 }
 
 const _baselineCache = new Map();
@@ -63,6 +60,47 @@ async function _fetchBaselineAsync(tenantId, userId) {
     _baselineCache.set(k, profile);
     return profile;
   } catch { return _emptyBaseline(userId); }
+}
+
+// Every 60 s scan replays the last 48 h of sign-ins. Writing the baseline row for each of them, new
+// or not, was 28 Table writes a minute with nothing to say, and each one is logged by Application
+// Insights (IdentityMonitor#60). A replayed sign-in no longer causes a write, and sign-ins that
+// arrive together share one: while a write is running, only the latest profile waits behind it.
+// What the scan sees (_baselineCache) is updated exactly as before.
+const SEEN_SIGNINS_MAX = 5000;      // per user; far above a 48 h window
+const _persistedSignIns = new Map(); // key → Set of sign-in ids whose baseline write succeeded
+const _baselineWrites = new Map();   // key → { next, ids } waiting behind the write in flight
+
+function _persistBaseline(tenantId, userId, k, profile, signInId) {
+  const seen = _persistedSignIns.get(k);
+  if (signInId && seen && seen.has(signInId)) return;
+  const waiting = _baselineWrites.get(k);
+  if (waiting) {
+    waiting.next = profile;
+    if (signInId) waiting.ids.push(signInId);
+    return;
+  }
+  const slot = { next: profile, ids: signInId ? [signInId] : [] };
+  _baselineWrites.set(k, slot);
+  (async () => {
+    // Let the rest of this scan's sign-ins join the first write.
+    await new Promise((resolve) => setImmediate(resolve));
+    while (slot.next) {
+      const { next, ids } = slot;
+      slot.next = null; slot.ids = [];
+      try {
+        await tableStorage.saveBaseline(tenantId, userId, next);
+        const set = _persistedSignIns.get(k) || new Set();
+        for (const id of ids) set.add(id);
+        while (set.size > SEEN_SIGNINS_MAX) set.delete(set.values().next().value);
+        _persistedSignIns.set(k, set);
+      } catch (err) {
+        // Not marked as written, so the next cycle tries again.
+        console.error('[IncidentStore] saveBaseline error:', err.message);
+      }
+    }
+    _baselineWrites.delete(k);
+  })();
 }
 
 function updateBaselineProfile(tenantId, userId, signIn, options = {}) {
@@ -105,8 +143,7 @@ function updateBaselineProfile(tenantId, userId, signIn, options = {}) {
   };
   _baselineCache.set(k, next);
 
-  // Persist to tableStorage baselines table
-  tableStorage.saveBaseline(tenantId, userId, next).catch(err => console.error('[IncidentStore] saveBaseline error:', err.message));
+  _persistBaseline(tenantId, userId, k, next, signIn.id);
   return next;
 }
 
