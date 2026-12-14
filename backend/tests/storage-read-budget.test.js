@@ -401,26 +401,41 @@ test('a scan cycle with no new sign-in writes no baseline row', async () => {
   assert.strictEqual(baselineWrites(m), 0, `${baselineWrites(m)} baseline writes for ${USERS * SIGNINS_PER_USER} sign-ins already stored`);
 });
 
-test('a new sign-in is written; many that arrive together share a few writes', async () => {
-  const incidentStore = require('../src/services/incidentStore');
-  const signIn = (id) => ({ id, createdDateTime: '2026-11-10T10:00:00Z', ipAddress: '198.51.100.7', location: { countryOrRegion: 'NL' }, deviceDetail: {}, status: { errorCode: 0 } });
-  const add = (ids) => measure(async () => { for (const id of ids) incidentStore.updateBaselineProfile(SCAN, 'budget-user', signIn(id)); });
+test('the first scan after a restart writes one baseline row per user', async () => {
+  const { m } = await runFirstScan();
+  assert.strictEqual(baselineWrites(m), USERS, `${baselineWrites(m)} baseline writes for ${USERS} users`);
+});
 
-  const m = await add(Array.from({ length: 200 }, (_, i) => `b-${i}`));
-  assert.ok(baselineWrites(m) >= 1 && baselineWrites(m) <= 2, `${baselineWrites(m)} writes for 200 sign-ins of one user`);
-  const stored = await tableStorage.getBaseline(SCAN, 'budget-user');
-  assert.strictEqual(stored.recentSignIns.at(-1).id, 'b-199', 'the stored row is the latest profile');
-  assert.strictEqual(baselineWrites(await add(['b-5', 'b-199'])), 0, 'a replayed sign-in is not written again');
-  assert.strictEqual(baselineWrites(await add(['b-200'])), 1, 'a new sign-in is written');
+const incidentStore = require('../src/services/incidentStore');
+const cleanSignIn = (id, minute = 0) => ({ id, createdDateTime: new Date(Date.parse('2026-11-10T10:00:00Z') + minute * 60000).toISOString(), ipAddress: '198.51.100.7', location: { countryOrRegion: 'NL' }, deviceDetail: {}, status: { errorCode: 0 } });
+const replay = (user, signIns) => measure(async () => {
+  for (const s of signIns) incidentStore.updateBaselineProfile(SCAN, user, s);
+  await incidentStore.flushBaselineProfile(SCAN, user);
+});
+
+test('a new sign-in is written once; a replayed one is not written again', async () => {
+  const batch = Array.from({ length: 200 }, (_, i) => cleanSignIn(`b-${i}`, i));
+  assert.strictEqual(baselineWrites(await replay('budget-user', batch)), 1);
+  assert.strictEqual((await tableStorage.getBaseline(SCAN, 'budget-user')).recentSignIns.at(-1).id, 'b-199');
+  assert.strictEqual(baselineWrites(await replay('budget-user', batch)), 0);
+  assert.strictEqual(baselineWrites(await replay('budget-user', [...batch, cleanSignIn('b-200', 200)])), 1);
+  assert.strictEqual((await tableStorage.getBaseline(SCAN, 'budget-user')).recentSignIns.at(-1).id, 'b-200');
+});
+
+test('late sign-ins older than the stored ones do not leave a stale row behind', async () => {
+  const newer = Array.from({ length: 40 }, (_, i) => cleanSignIn(`new-${i}`, 100 + i));
+  const older = Array.from({ length: 40 }, (_, i) => cleanSignIn(`old-${i}`, i));
+  await replay('late-user', newer);
+  assert.strictEqual(baselineWrites(await replay('late-user', [...older, ...newer])), 1);
+  const stored = (await tableStorage.getBaseline(SCAN, 'late-user')).recentSignIns.map((s) => s.id);
+  assert.deepStrictEqual(stored, newer.map((s) => s.id), 'the stored history ends where the scan ended');
 });
 
 test('a baseline write that failed is tried again in the next cycle', async () => {
-  const incidentStore = require('../src/services/incidentStore');
   const real = tableStorage.saveBaseline;
-  const signIn = { id: 'retry-1', createdDateTime: '2026-11-10T10:00:00Z', ipAddress: '198.51.100.8', status: { errorCode: 0 } };
-  const go = () => measure(async () => { incidentStore.updateBaselineProfile(SCAN, 'retry-user', signIn); });
+  const one = [cleanSignIn('retry-1')];
   tableStorage.saveBaseline = async () => { throw new Error('storage is down'); };
-  try { await go(); } finally { tableStorage.saveBaseline = real; }
-  assert.strictEqual(baselineWrites(await go()), 1);
-  assert.strictEqual(baselineWrites(await go()), 0);
+  try { await replay('retry-user', one); } finally { tableStorage.saveBaseline = real; }
+  assert.strictEqual(baselineWrites(await replay('retry-user', one)), 1);
+  assert.strictEqual(baselineWrites(await replay('retry-user', one)), 0);
 });

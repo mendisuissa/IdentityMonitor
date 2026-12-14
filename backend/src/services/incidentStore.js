@@ -64,43 +64,31 @@ async function _fetchBaselineAsync(tenantId, userId) {
 
 // Every 60 s scan replays the last 48 h of sign-ins. Writing the baseline row for each of them, new
 // or not, was 28 Table writes a minute with nothing to say, and each one is logged by Application
-// Insights (IdentityMonitor#60). A replayed sign-in no longer causes a write, and sign-ins that
-// arrive together share one: while a write is running, only the latest profile waits behind it.
-// What the scan sees (_baselineCache) is updated exactly as before.
-const SEEN_SIGNINS_MAX = 5000;      // per user; far above a 48 h window
-const _persistedSignIns = new Map(); // key → Set of sign-in ids whose baseline write succeeded
-const _baselineWrites = new Map();   // key → { next, ids } waiting behind the write in flight
+// Insights (IdentityMonitor#60). Now updateBaselineProfile only notes sign-ins that are not stored
+// yet, and the scan calls flushBaselineProfile once per user when it is done: one write of the final
+// profile if there was a new sign-in, none otherwise. _baselineCache, which the scan scores against,
+// is updated exactly as before.
+const SEEN_SIGNINS_MAX = 5000;        // per user; far above a 48 h window
+const _persistedSignIns = new Map();  // key → Set of sign-in ids already in the stored row's history
+const _unsavedSignIns = new Map();    // key → Set of sign-in ids waiting for the next flush
 
-function _persistBaseline(tenantId, userId, k, profile, signInId) {
-  const seen = _persistedSignIns.get(k);
-  if (signInId && seen && seen.has(signInId)) return;
-  const waiting = _baselineWrites.get(k);
-  if (waiting) {
-    waiting.next = profile;
-    if (signInId) waiting.ids.push(signInId);
-    return;
+async function flushBaselineProfile(tenantId, userId) {
+  const k = `${tenantId}:${userId}`;
+  const ids = _unsavedSignIns.get(k);
+  if (!ids) return false;
+  _unsavedSignIns.delete(k);
+  try {
+    await tableStorage.saveBaseline(tenantId, userId, _baselineCache.get(k));
+  } catch (err) {
+    // Not marked as stored, so the next cycle's replay writes it.
+    console.error('[IncidentStore] saveBaseline error:', err.message);
+    return false;
   }
-  const slot = { next: profile, ids: signInId ? [signInId] : [] };
-  _baselineWrites.set(k, slot);
-  (async () => {
-    // Let the rest of this scan's sign-ins join the first write.
-    await new Promise((resolve) => setImmediate(resolve));
-    while (slot.next) {
-      const { next, ids } = slot;
-      slot.next = null; slot.ids = [];
-      try {
-        await tableStorage.saveBaseline(tenantId, userId, next);
-        const set = _persistedSignIns.get(k) || new Set();
-        for (const id of ids) set.add(id);
-        while (set.size > SEEN_SIGNINS_MAX) set.delete(set.values().next().value);
-        _persistedSignIns.set(k, set);
-      } catch (err) {
-        // Not marked as written, so the next cycle tries again.
-        console.error('[IncidentStore] saveBaseline error:', err.message);
-      }
-    }
-    _baselineWrites.delete(k);
-  })();
+  const seen = _persistedSignIns.get(k) || new Set();
+  for (const id of ids) seen.add(id);
+  while (seen.size > SEEN_SIGNINS_MAX) seen.delete(seen.values().next().value);
+  _persistedSignIns.set(k, seen);
+  return true;
 }
 
 function updateBaselineProfile(tenantId, userId, signIn, options = {}) {
@@ -143,7 +131,10 @@ function updateBaselineProfile(tenantId, userId, signIn, options = {}) {
   };
   _baselineCache.set(k, next);
 
-  _persistBaseline(tenantId, userId, k, next, signIn.id);
+  if (!_persistedSignIns.get(k)?.has(signIn.id)) {
+    if (!_unsavedSignIns.has(k)) _unsavedSignIns.set(k, new Set());
+    _unsavedSignIns.get(k).add(signIn.id);
+  }
   return next;
 }
 
@@ -283,4 +274,4 @@ function buildInvestigation(tenantId, alert, workflow) {
   };
 }
 
-module.exports = { getBaselineProfile, updateBaselineProfile, getAuditBaseline, saveAuditBaseline, recordIncident, recordResolution, getIncident, buildInvestigation };
+module.exports = { getBaselineProfile, updateBaselineProfile, flushBaselineProfile, getAuditBaseline, saveAuditBaseline, recordIncident, recordResolution, getIncident, buildInvestigation };

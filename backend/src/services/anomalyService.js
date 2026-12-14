@@ -164,6 +164,15 @@ function detectAnomalies(tenantId, userId, signIn, baseline, settings) {
 }
 
 async function scanUser(tenantId, user, signIns, settings) {
+  try {
+    return await scanUserSignIns(tenantId, user, signIns, settings);
+  } finally {
+    // One baseline write per user per scan, and only when there was a new sign-in (#60).
+    await incidentStore.flushBaselineProfile(tenantId, user.id);
+  }
+}
+
+async function scanUserSignIns(tenantId, user, signIns, settings) {
   const baseline   = getBaseline(tenantId, user.id);
   const newAlerts  = [];
   const sorted     = [...signIns].sort((a,b) => new Date(a.createdDateTime) - new Date(b.createdDateTime));
