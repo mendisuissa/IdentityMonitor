@@ -282,4 +282,38 @@ async function getRecentAttemptForCve(tenantId, cveId, withinHours = 6) {
   return null;
 }
 
-module.exports = { saveRemediationRecord, getRemediationHistory, getRemediationStats, getRecentSuccessForCve, getRecentAttemptForCve, ensureTable };
+/**
+ * The newest verification record for one CVE, read directly (not through the bounded dashboard
+ * history), so a closure proof can never be taken from a stale prefix. Throws if storage fails.
+ */
+async function getLatestVerificationForCve(tenantId, cveId) {
+  const safeCveId = String(cveId || '').toUpperCase();
+  const candidates = (IN_MEMORY.get(tenantId) || []).filter(r => r.cveId.toUpperCase() === safeCveId && r.category === 'verification');
+
+  const client = getTableClient();
+  if (client) {
+    await ensureTable();
+    const safeTid = tenantId.replace(/'/g, "''");
+    const safeCve = safeCveId.replace(/'/g, "''");
+    const iterator = client.listEntities({
+      queryOptions: { filter: `PartitionKey eq '${safeTid}' and cveId eq '${safeCve}' and category eq 'verification'` }
+    });
+    for await (const e of iterator) {
+      candidates.push({
+        id: e.rowKey, tenantId: e.partitionKey, cveId: e.cveId || '', category: e.category || '',
+        status: e.status || '', executedAt: e.executedAt || '',
+        result: (() => { try { return JSON.parse(e.result || '{}'); } catch { return {}; } })(),
+      });
+    }
+  } else {
+    const db = _getSqlite();
+    if (db) {
+      const rows = db.prepare(`SELECT * FROM remediation_history WHERE tenantId=? AND cveId=? AND category='verification'`).all(tenantId, safeCveId);
+      for (const row of rows) candidates.push(row);
+    }
+  }
+  candidates.sort((a, b) => String(b.executedAt).localeCompare(String(a.executedAt)));
+  return candidates[0] || null;
+}
+
+module.exports = { getLatestVerificationForCve, saveRemediationRecord, getRemediationHistory, getRemediationStats, getRecentSuccessForCve, getRecentAttemptForCve, ensureTable };

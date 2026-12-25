@@ -254,3 +254,14 @@ test('a pilot device without a name makes the check unknown', async () => {
     assert.strictEqual(v.status, 'unknown');
   } finally { defender.listTenantVulnerabilityMachines = sg.l; graph.getClientForTenant = sg.c; }
 });
+
+test('the newest verification for a CVE is read directly, among many other records', async () => {
+  const store = require('../src/services/remediationHistoryStore');
+  await store.saveRemediationRecord({ tenantId: 't2b-big', cveId: 'CVE-2026-1100', category: 'verification', status: 'verified-closed', message: '' });
+  await new Promise(r => setTimeout(r, 5));
+  await store.saveRemediationRecord({ tenantId: 't2b-big', cveId: 'CVE-2026-1100', category: 'verification', status: 'verified-open', message: '' });
+  for (let i = 0; i < 300; i++) await store.saveRemediationRecord({ tenantId: 't2b-big', cveId: `CVE-2026-2${String(i).padStart(3, '0')}`, category: 'application', status: 'failed', message: '' });
+  const latest = await store.getLatestVerificationForCve('t2b-big', 'CVE-2026-1100');
+  assert.strictEqual(latest.status, 'verified-open');
+  assert.strictEqual(await store.getLatestVerificationForCve('t2b-big', 'CVE-2026-9999'), null);
+});

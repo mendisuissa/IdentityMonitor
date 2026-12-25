@@ -13,7 +13,7 @@ const {
   listTenantDeviceScripts
 } = require('../services/nativeRemediationExecutor');
 const { BUILT_IN_POLICY_TEMPLATES, getRecommendedPolicyTemplates } = require('../services/builtInPolicyTemplates');
-const { saveRemediationRecord, getRemediationHistory, getRemediationStats } = require('../services/remediationHistoryStore');
+const { saveRemediationRecord, getRemediationHistory, getRemediationStats, getLatestVerificationForCve } = require('../services/remediationHistoryStore');
 const { sendRemediationNotification } = require('../services/emailService');
 const autoRemediationService = require('../services/autoRemediationService');
 const { requirePermission, getActor } = require('../services/accessControl');
@@ -489,12 +489,10 @@ router.post('/expand', requirePermission('alerts.approve'), async (req, res) => 
     assertNotAllDevices(options);
     if (!isGuid(expansionGroupId)) return res.status(400).json({ ok: false, code: 'GROUP_REQUIRED', error: 'Choose the Entra group to widen to.' });
     const cveId = String(finding.cveId || finding.id || '').toUpperCase().trim();
-    const records = await getRemediationHistory(tenantId, { limit: 500 });
     const currentPilot = await getPilotGroupId(tenantId);
     // The newest verification decides: a later "still open" or "unknown" cancels an older "closed".
-    const latest = records
-      .filter((r) => r.cveId === cveId && r.category === 'verification')
-      .sort((a, b) => Date.parse(b.executedAt) - Date.parse(a.executedAt))[0];
+    // Read for this CVE directly, not from the bounded dashboard history.
+    const latest = await getLatestVerificationForCve(tenantId, cveId);
     const proof = latest && latest.status === 'verified-closed' && parseResult(latest).verification?.pilotGroupId === currentPilot && Date.now() - Date.parse(latest.executedAt) < VERIFY_FRESH_MS ? latest : null;
     if (!proof) throw guardError('VERIFICATION_REQUIRED', 'Widen a fix only after Defender confirmed that it closed the CVE on the pilot devices. Verify the pilot first.');
     const approvedBy = getActor(req);
