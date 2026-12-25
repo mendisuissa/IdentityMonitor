@@ -48,10 +48,14 @@ function pilotGroupRequired() {
 }
 
 // Step 2b: one switch that stops every change to the customer's devices.
+// Fails closed: if the tenant's settings cannot be read, Remediate counts as off, because the
+// saved "off" switch cannot be seen.
 async function isRemediateRevoked(tenantId) {
   const settingsService = require('./settingsService');
-  const settings = await settingsService.getSettingsAsync(tenantId).catch(() => null);
-  return settings?.remediation?.revoked === true;
+  let settings = null;
+  try { settings = await settingsService.getSettingsAsync(tenantId); } catch (_) { return true; }
+  if (!settings || settings._loadFailed === true) return true;
+  return settings.remediation?.revoked === true;
 }
 
 async function assertRemediateEnabled(tenantId) {

@@ -71,6 +71,7 @@ function _migrate(data, tenantId) {
 }
 
 async function _fetchAndCache(tenantId) {
+  let loadFailed = false;
   try {
     const raw = await tableStorage.getTenantSettings(tenantId);
     if (raw && Object.keys(raw).length > 2) {
@@ -83,7 +84,7 @@ async function _fetchAndCache(tenantId) {
       }
       return fetched;
     }
-  } catch (err) { console.warn('[Settings] Azure fetch failed:', err.message); }
+  } catch (err) { loadFailed = true; console.warn('[Settings] Azure fetch failed:', err.message); }
   // Only set defaults if nothing else has populated the cache in the meantime. A failed refresh
   // of an expired entry keeps the last loaded settings for another TTL instead of resetting the
   // tenant to defaults.
@@ -91,6 +92,9 @@ async function _fetchAndCache(tenantId) {
     const stale = _cacheStale(tenantId);
     if (stale) { _cacheSet(tenantId, stale); return stale; }
     const def = defaultSettings(tenantId);
+    // Defaults made up after a failed read say nothing about the tenant's real choices
+    // (for example that Remediate was switched off). Safety checks read this marker.
+    if (loadFailed) Object.defineProperty(def, '_loadFailed', { value: true, enumerable: false });
     _cacheSet(tenantId, def);
     return def;
   }

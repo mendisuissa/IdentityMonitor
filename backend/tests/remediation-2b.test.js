@@ -185,3 +185,23 @@ test('a verification record does not start the retry cooldown for a CVE', async 
   await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0700', category: 'application', status: 'failed', message: '' });
   assert.ok(await store.getRecentAttemptForCve('t2b', 'CVE-2026-0700', 6));
 });
+
+test('Remediate counts as off when the tenant settings cannot be read', async () => {
+  const tableStorage = require('../src/services/tableStorage');
+  const settingsService = require('../src/services/settingsService');
+  delete require.cache[require.resolve('../src/services/remediationGuard')];
+  const { isRemediateRevoked, assertRemediateEnabled } = require('../src/services/remediationGuard');
+  const saved = tableStorage.getTenantSettings;
+  tableStorage.getTenantSettings = async () => { throw new Error('storage down'); };
+  try {
+    settingsService.clearCache && settingsService.clearCache('t-down');
+    assert.strictEqual(await isRemediateRevoked('t-down'), true);
+    await assert.rejects(() => assertRemediateEnabled('t-down'), (e) => e.code === 'REMEDIATE_REVOKED');
+  } finally { tableStorage.getTenantSettings = saved; settingsService.clearCache && settingsService.clearCache('t-down'); }
+  // A tenant with no saved settings (storage answered) is not revoked.
+  tableStorage.getTenantSettings = async () => null;
+  try {
+    settingsService.clearCache && settingsService.clearCache('t-new');
+    assert.strictEqual(await isRemediateRevoked('t-new'), false);
+  } finally { tableStorage.getTenantSettings = saved; settingsService.clearCache && settingsService.clearCache('t-new'); }
+});
