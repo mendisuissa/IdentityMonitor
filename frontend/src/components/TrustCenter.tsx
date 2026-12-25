@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { api } from '../services/api';
+import RemediationTrust from './RemediationTrust';
 
 export default function TrustCenter() {
   const [health, setHealth]       = useState<any>(null);
@@ -285,6 +286,7 @@ export default function TrustCenter() {
           );
         })}
       </div>
+      <RemediationTrust />
     </div>
   );
 }

@@ -15,7 +15,7 @@ const { listTenantVulnerabilities, enrichTenantVulnerability } = require('./tena
 const { enrichFinding, classifyFinding }                       = require('./remediationCatalog');
 const { executeApplicationRemediation, getExternalHealth }     = require('./webappExecutionClient');
 const { executeNativeRemediation }                             = require('./nativeRemediationExecutor');
-const { getPilotGroupId }                                      = require('./remediationGuard');
+const { getPilotGroupId, isRemediateRevoked }                                      = require('./remediationGuard');
 const { saveRemediationRecord, getRecentSuccessForCve, getRecentAttemptForCve } = require('./remediationHistoryStore');
 const { sendRemediationNotification }                          = require('./emailService');
 const tenantRegistry                                           = require('./tenantRegistry');
@@ -126,6 +126,11 @@ async function remediateTenant(tenantId, options = {}) {
     unsupported: 0,
     actions:     [],
   };
+
+  if (await isRemediateRevoked(tenantId)) {
+    summary.skippedAll = 'remediate-revoked';
+    return summary;
+  }
 
   let vulns;
   try {

@@ -1,0 +1,46 @@
+'use strict';
+// Step 2b of decision #198: after a fix, ask Defender whether the CVE is really closed on the
+// pilot devices. A fix is "installed" until Defender agrees; only then is it "closed".
+
+function normName(n) { return String(n || '').trim().toLowerCase().split('.')[0]; }
+
+// Pure: compares the devices Defender still lists for the CVE with the pilot devices.
+function evaluateClosure({ stillAffected, pilotDevices }) {
+  const pilot = new Set((pilotDevices || []).map(normName).filter(Boolean));
+  if (pilot.size === 0) return { status: 'unknown', reason: 'no-pilot-devices', remaining: [] };
+  const remaining = [...new Set((stillAffected || []).map(normName).filter((n) => pilot.has(n)))];
+  return remaining.length === 0
+    ? { status: 'closed', remaining: [] }
+    : { status: 'still-open', remaining };
+}
+
+async function listPilotDeviceNames(tenantId, pilotGroupId) {
+  const { getClientForTenant } = require('./graphService');
+  const client = await getClientForTenant(tenantId);
+  const out = [];
+  let url = `/groups/${encodeURIComponent(pilotGroupId)}/members/microsoft.graph.device?$select=displayName&$top=100`;
+  for (let i = 0; i < 20 && url; i++) {
+    const page = await client.api(url).get();
+    for (const d of page.value || []) if (d.displayName) out.push(d.displayName);
+    url = page['@odata.nextLink'] || null;
+  }
+  return out;
+}
+
+// Never throws: if Defender or Graph cannot answer, the answer is "unknown", not "closed".
+async function verifyCveClosed(tenantId, cveId, pilotGroupId) {
+  try {
+    const { listTenantVulnerabilityMachines } = require('./tenantDefenderClient');
+    const [pilotDevices, machines] = await Promise.all([
+      listPilotDeviceNames(tenantId, pilotGroupId),
+      listTenantVulnerabilityMachines(tenantId, cveId, 1000)
+    ]);
+    if (machines.unsupportedIdentifier) return { status: 'unknown', reason: 'not-a-cve', remaining: [] };
+    const r = evaluateClosure({ stillAffected: machines.items.map((m) => m.computerDnsName), pilotDevices });
+    return { ...r, pilotDeviceCount: pilotDevices.length };
+  } catch (err) {
+    return { status: 'unknown', reason: String(err?.message || err).slice(0, 200), remaining: [] };
+  }
+}
+
+module.exports = { evaluateClosure, verifyCveClosed };

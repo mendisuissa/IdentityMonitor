@@ -47,4 +47,21 @@ function pilotGroupRequired() {
   );
 }
 
-module.exports = { guardError, unsignedScriptBlocked, assertNotAllDevices, getPilotGroupId, pilotGroupRequired, isGuid };
+// Step 2b: one switch that stops every change to the customer's devices.
+async function isRemediateRevoked(tenantId) {
+  const settingsService = require('./settingsService');
+  const settings = await settingsService.getSettingsAsync(tenantId).catch(() => null);
+  return settings?.remediation?.revoked === true;
+}
+
+async function assertRemediateEnabled(tenantId) {
+  if (await isRemediateRevoked(tenantId)) {
+    throw guardError(
+      'REMEDIATE_REVOKED',
+      'Remediate is switched off for this tenant. IdentityMonitor makes no changes until an admin switches it back on.',
+      403
+    );
+  }
+}
+
+module.exports = { isRemediateRevoked, assertRemediateEnabled, guardError, unsignedScriptBlocked, assertNotAllDevices, getPilotGroupId, pilotGroupRequired, isGuid };

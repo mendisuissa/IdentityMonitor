@@ -17,8 +17,9 @@ const { saveRemediationRecord, getRemediationHistory, getRemediationStats } = re
 const { sendRemediationNotification } = require('../services/emailService');
 const autoRemediationService = require('../services/autoRemediationService');
 const { requirePermission, getActor } = require('../services/accessControl');
-const { assertNotAllDevices, getPilotGroupId, pilotGroupRequired, isGuid } = require('../services/remediationGuard');
+const { assertNotAllDevices, assertRemediateEnabled, isRemediateRevoked, guardError, getPilotGroupId, pilotGroupRequired, isGuid } = require('../services/remediationGuard');
 const settingsService = require('../services/settingsService');
+const { verifyCveClosed } = require('../services/remediationVerifier');
 const { getClientForTenant } = require('../services/graphService');
 
 const router = express.Router();
@@ -248,6 +249,7 @@ router.post('/execute', requirePermission('alerts.approve'), async (req, res) =>
     if (confirm !== true) {
       return res.status(428).json({ ok: false, code: 'CONFIRM_REQUIRED', error: 'Approve this fix first. IdentityMonitor changes devices only after an admin confirms the fix.' });
     }
+    await assertRemediateEnabled(tenantId);
     assertNotAllDevices(options);
     const approvedBy = getActor(req);
     const enrichedFinding = enrichFinding(finding);
@@ -443,6 +445,102 @@ router.get('/auto-remediation/job/:jobId', async (req, res) => {
     return res.json({ status: 'error', error: 'Job not found — the server restarted during the run. Please try again.' });
   }
   res.json(job);
+});
+
+// ── Step 2b of decision #198 ────────────────────────────────────────────────
+
+const VERIFY_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parseResult(r) {
+  if (r && typeof r.result === 'string') { try { return JSON.parse(r.result); } catch (_) { return {}; } }
+  return (r && r.result) || {};
+}
+
+// Asks Defender whether the CVE is closed on the pilot devices and writes the answer to the log.
+router.post('/verify', requirePermission('alerts.approve'), async (req, res) => {
+  try {
+    const tenantId = getTenantIdFromRequest(req);
+    const cveId = String(req.body?.cveId || '').toUpperCase().trim();
+    if (!/^CVE-\d{4}-\d{4,}$/.test(cveId)) return res.status(400).json({ ok: false, code: 'CVE_REQUIRED', error: 'A CVE id is required.' });
+    const pilotGroupId = await getPilotGroupId(tenantId);
+    if (!pilotGroupId) throw pilotGroupRequired();
+    const v = await verifyCveClosed(tenantId, cveId, pilotGroupId);
+    const message = v.status === 'closed' ? 'Defender no longer lists this CVE on the pilot devices.'
+      : v.status === 'still-open' ? `Defender still lists this CVE on ${v.remaining.length} pilot device(s).`
+      : 'Defender could not confirm the result yet. Try again after the next device scan.';
+    await saveRemediationRecord({
+      tenantId, cveId, category: 'verification', status: v.status === 'closed' ? 'verified-closed' : v.status === 'still-open' ? 'verified-open' : 'verification-unknown',
+      executor: 'manual', triggeredBy: 'ui', message,
+      result: { verification: v, verifiedBy: getActor(req) }
+    });
+    return res.json({ ok: true, tenantId, cveId, verification: v, message });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message, ...(error.code ? { code: error.code } : {}) });
+  }
+});
+
+// Second approval: widen a fix beyond the pilot group, only after Defender confirmed the pilot.
+router.post('/expand', requirePermission('alerts.approve'), async (req, res) => {
+  try {
+    const tenantId = getTenantIdFromRequest(req);
+    const { finding = {}, plan = {}, options = {}, expansionGroupId = '', confirm = false } = req.body || {};
+    if (confirm !== true) return res.status(428).json({ ok: false, code: 'CONFIRM_REQUIRED', error: 'A second approval is needed to widen this fix beyond the pilot group.' });
+    await assertRemediateEnabled(tenantId);
+    assertNotAllDevices(options);
+    if (!isGuid(expansionGroupId)) return res.status(400).json({ ok: false, code: 'GROUP_REQUIRED', error: 'Choose the Entra group to widen to.' });
+    const cveId = String(finding.cveId || finding.id || '').toUpperCase().trim();
+    const records = await getRemediationHistory(tenantId, { limit: 500 });
+    const proof = records.find((r) => r.cveId === cveId && r.status === 'verified-closed' && Date.now() - Date.parse(r.executedAt) < VERIFY_FRESH_MS);
+    if (!proof) throw guardError('VERIFICATION_REQUIRED', 'Widen a fix only after Defender confirmed that it closed the CVE on the pilot devices. Verify the pilot first.');
+    const approvedBy = getActor(req);
+    const enrichedFinding = enrichFinding(finding);
+    res.json({ ok: true, tenantId, status: 'in-progress', message: 'Widening started — check the remediation log for the result.' });
+    executeApplicationRemediation({ tenantId, approvalId: `expand-${cveId}-${Date.now()}`, finding: enrichedFinding, devices: [], plan, options, pilotGroupId: expansionGroupId })
+      .then((result) => {
+        const ok = result?.ok !== false && result?.status !== 'failed';
+        return saveRemediationRecord({ tenantId, cveId, productName: enrichedFinding.productName || '', category: 'application', severity: enrichedFinding.severity || '', status: ok ? 'success' : 'failed', executor: 'manual', triggeredBy: 'ui', message: `Widened to group ${expansionGroupId}. ${result?.message || ''}`.trim(), result: { ...(result || {}), approvedBy, stage: 'expansion', expansionGroupId } });
+      })
+      .catch((e) => saveRemediationRecord({ tenantId, cveId, category: 'application', status: 'failed', executor: 'manual', triggeredBy: 'ui', message: e?.message || 'Widening failed.', result: { approvedBy, stage: 'expansion', expansionGroupId } }).catch(() => {}));
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message, ...(error.code ? { code: error.code } : {}) });
+  }
+});
+
+// The log the customer sees: what ran, on which stage, who approved it, and whether Defender agrees.
+router.get('/log', async (req, res) => {
+  try {
+    const tenantId = getTenantIdFromRequest({ session: req.session, body: {} });
+    const records = await getRemediationHistory(tenantId, { limit: 500 });
+    const entries = records.map((r) => {
+      const result = parseResult(r);
+      return {
+        id: r.id, at: r.executedAt, cveId: r.cveId, product: r.productName, status: r.status,
+        kind: r.category === 'verification' ? 'verification' : (result.stage === 'expansion' ? 'expansion' : 'fix'),
+        approvedBy: result.approvedBy || result.verifiedBy || (r.executor === 'auto' ? 'auto-remediation (approved in Telegram)' : ''),
+        message: r.message || '',
+        verification: result.verification || null
+      };
+    });
+    const settings = await settingsService.getSettingsAsync(tenantId).catch(() => null);
+    return res.json({ ok: true, tenantId, revoked: settings?.remediation?.revoked === true, entries });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
+
+// One click: IdentityMonitor makes no more changes. Switching back on is a separate, confirmed step.
+router.post('/revoke', requirePermission('settings.manage'), async (req, res) => {
+  try {
+    const tenantId = getTenantIdFromRequest(req);
+    const revoke = req.body?.revoked !== false;
+    if (!revoke && req.body?.confirm !== true) return res.status(428).json({ ok: false, code: 'CONFIRM_REQUIRED', error: 'Confirm to switch Remediate back on.' });
+    const current = (await settingsService.getSettingsAsync(tenantId).catch(() => null))?.remediation || {};
+    await settingsService.saveSettingsAsync(tenantId, { remediation: { ...current, revoked: revoke, revokedBy: getActor(req), revokedAt: new Date().toISOString() } });
+    await saveRemediationRecord({ tenantId, cveId: '-', category: 'consent', status: revoke ? 'remediate-off' : 'remediate-on', executor: 'manual', triggeredBy: 'ui', message: revoke ? 'Remediate switched off. No more changes will be made.' : 'Remediate switched on again.', result: { approvedBy: getActor(req) } });
+    return res.json({ ok: true, tenantId, revoked: revoke, entraConsentUrl: `https://entra.microsoft.com/${encodeURIComponent(tenantId)}/#view/Microsoft_AAD_IAM/StartboardApplicationsMenuBlade/~/AppAppsPreview`, note: 'To remove the Remediate permissions from Entra completely, delete the Enterprise application there.' });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
 });
 
 module.exports = router;
