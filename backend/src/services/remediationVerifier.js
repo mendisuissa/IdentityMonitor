@@ -41,8 +41,10 @@ async function verifyCveClosed(tenantId, cveId, pilotGroupId) {
     // A full page means Defender may have more rows than we read: never call that "closed".
     if (machines.items.length >= MACHINE_LIMIT) return { status: 'unknown', reason: 'incomplete-defender-results', remaining: [] };
     if (machines.unsupportedIdentifier) return { status: 'unknown', reason: 'not-a-cve', remaining: [] };
+    // A row without a device name could be a pilot device: never call that "closed".
+    if (machines.items.some((m) => !normName(m.computerDnsName))) return { status: 'unknown', reason: 'unidentified-affected-machine', remaining: [] };
     const r = evaluateClosure({ stillAffected: machines.items.map((m) => m.computerDnsName), pilotDevices });
-    return { ...r, pilotDeviceCount: pilotDevices.length };
+    return { ...r, pilotDeviceCount: pilotDevices.length, pilotGroupId };
   } catch (err) {
     return { status: 'unknown', reason: String(err?.message || err).slice(0, 200), remaining: [] };
   }

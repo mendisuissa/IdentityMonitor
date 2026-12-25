@@ -70,7 +70,7 @@ test('widening beyond the pilot needs a second confirmation and a fresh Defender
     res = await runRoute(router, 'post', '/expand', { session, body: { ...body, confirm: true } });
     assert.strictEqual(res.body.code, 'VERIFICATION_REQUIRED', 'a still-open result does not unlock widening');
 
-    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0100', category: 'verification', status: 'verified-closed', message: '' });
+    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0100', category: 'verification', status: 'verified-closed', message: '', result: { verification: { status: 'closed', pilotGroupId: '11111111-2222-3333-4444-555555555555' } } });
     res = await runRoute(router, 'post', '/expand', { session, body: { ...body, confirm: true } });
     assert.strictEqual(res.statusCode, 200);
     await new Promise(r => setImmediate(r));
@@ -129,7 +129,7 @@ test('a newer verification cancels an older closed result', async () => {
   try {
     const router = loadRouter();
     const body = { confirm: true, finding: { cveId: 'CVE-2026-0300' }, plan: { executor: 'webapp' }, expansionGroupId: '99999999-2222-3333-4444-555555555555' };
-    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0300', category: 'verification', status: 'verified-closed', message: '' });
+    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0300', category: 'verification', status: 'verified-closed', message: '', result: { verification: { status: 'closed', pilotGroupId: '11111111-2222-3333-4444-555555555555' } } });
     await new Promise(r => setTimeout(r, 5));
     await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0300', category: 'verification', status: 'verified-open', message: '' });
     const res = await runRoute(router, 'post', '/expand', { session, body });
@@ -150,5 +150,30 @@ test('an incomplete Defender answer is never "closed"', async () => {
     const v = await verifyCveClosed('t2b', 'CVE-2026-0400', '11111111-2222-3333-4444-555555555555');
     assert.strictEqual(v.status, 'unknown');
     assert.strictEqual(v.reason, 'incomplete-defender-results');
+  } finally { defender.listTenantVulnerabilityMachines = sg.l; graph.getClientForTenant = sg.c; }
+});
+
+test('a closure proof for another pilot group does not unlock widening', async () => {
+  const st = stubSettings({ pilotGroupId: '11111111-2222-3333-4444-555555555555' });
+  const store = require('../src/services/remediationHistoryStore');
+  try {
+    const router = loadRouter();
+    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0500', category: 'verification', status: 'verified-closed', message: '', result: { verification: { status: 'closed', pilotGroupId: 'aaaaaaaa-2222-3333-4444-555555555555' } } });
+    const res = await runRoute(router, 'post', '/expand', { session, body: { confirm: true, finding: { cveId: 'CVE-2026-0500' }, plan: { executor: 'webapp' }, expansionGroupId: '99999999-2222-3333-4444-555555555555' } });
+    assert.strictEqual(res.body.code, 'VERIFICATION_REQUIRED');
+  } finally { st.restore(); }
+});
+
+test('an affected machine without a name is never "closed"', async () => {
+  const defender = require('../src/services/tenantDefenderClient');
+  const graph = require('../src/services/graphService');
+  const sg = { l: defender.listTenantVulnerabilityMachines, c: graph.getClientForTenant };
+  defender.listTenantVulnerabilityMachines = async () => ({ count: 1, items: [{ computerDnsName: null }] });
+  graph.getClientForTenant = async () => ({ api: () => ({ get: async () => ({ value: [{ displayName: 'pilot-1' }] }) }) });
+  try {
+    delete require.cache[require.resolve('../src/services/remediationVerifier')];
+    const { verifyCveClosed } = require('../src/services/remediationVerifier');
+    const v = await verifyCveClosed('t2b', 'CVE-2026-0600', '11111111-2222-3333-4444-555555555555');
+    assert.strictEqual(v.status, 'unknown');
   } finally { defender.listTenantVulnerabilityMachines = sg.l; graph.getClientForTenant = sg.c; }
 });
