@@ -490,7 +490,11 @@ router.post('/expand', requirePermission('alerts.approve'), async (req, res) => 
     if (!isGuid(expansionGroupId)) return res.status(400).json({ ok: false, code: 'GROUP_REQUIRED', error: 'Choose the Entra group to widen to.' });
     const cveId = String(finding.cveId || finding.id || '').toUpperCase().trim();
     const records = await getRemediationHistory(tenantId, { limit: 500 });
-    const proof = records.find((r) => r.cveId === cveId && r.status === 'verified-closed' && Date.now() - Date.parse(r.executedAt) < VERIFY_FRESH_MS);
+    // The newest verification decides: a later "still open" or "unknown" cancels an older "closed".
+    const latest = records
+      .filter((r) => r.cveId === cveId && r.category === 'verification')
+      .sort((a, b) => Date.parse(b.executedAt) - Date.parse(a.executedAt))[0];
+    const proof = latest && latest.status === 'verified-closed' && Date.now() - Date.parse(latest.executedAt) < VERIFY_FRESH_MS ? latest : null;
     if (!proof) throw guardError('VERIFICATION_REQUIRED', 'Widen a fix only after Defender confirmed that it closed the CVE on the pilot devices. Verify the pilot first.');
     const approvedBy = getActor(req);
     const enrichedFinding = enrichFinding(finding);

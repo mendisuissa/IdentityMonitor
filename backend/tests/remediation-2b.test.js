@@ -118,3 +118,37 @@ test('auto-remediation does nothing while Remediate is off', async () => {
     assert.ok(s.skippedAll === 'remediate-revoked' || JSON.stringify(summary).includes('remediate-revoked'));
   } finally { st.restore(); }
 });
+
+test('a newer verification cancels an older closed result', async () => {
+  const st = stubSettings({ pilotGroupId: '11111111-2222-3333-4444-555555555555' });
+  const webapp = require('../src/services/webappExecutionClient');
+  const store = require('../src/services/remediationHistoryStore');
+  const calls = [];
+  const saved = webapp.executeApplicationRemediation;
+  webapp.executeApplicationRemediation = async (p) => { calls.push(p); return { ok: true }; };
+  try {
+    const router = loadRouter();
+    const body = { confirm: true, finding: { cveId: 'CVE-2026-0300' }, plan: { executor: 'webapp' }, expansionGroupId: '99999999-2222-3333-4444-555555555555' };
+    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0300', category: 'verification', status: 'verified-closed', message: '' });
+    await new Promise(r => setTimeout(r, 5));
+    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0300', category: 'verification', status: 'verified-open', message: '' });
+    const res = await runRoute(router, 'post', '/expand', { session, body });
+    assert.strictEqual(res.body.code, 'VERIFICATION_REQUIRED');
+    assert.deepStrictEqual(calls, []);
+  } finally { webapp.executeApplicationRemediation = saved; st.restore(); }
+});
+
+test('an incomplete Defender answer is never "closed"', async () => {
+  const defender = require('../src/services/tenantDefenderClient');
+  const graph = require('../src/services/graphService');
+  const sg = { l: defender.listTenantVulnerabilityMachines, c: graph.getClientForTenant };
+  defender.listTenantVulnerabilityMachines = async () => ({ count: 1000, items: Array.from({ length: 1000 }, (_, i) => ({ computerDnsName: `other-${i}` })) });
+  graph.getClientForTenant = async () => ({ api: () => ({ get: async () => ({ value: [{ displayName: 'pilot-1' }] }) }) });
+  try {
+    delete require.cache[require.resolve('../src/services/remediationVerifier')];
+    const { verifyCveClosed } = require('../src/services/remediationVerifier');
+    const v = await verifyCveClosed('t2b', 'CVE-2026-0400', '11111111-2222-3333-4444-555555555555');
+    assert.strictEqual(v.status, 'unknown');
+    assert.strictEqual(v.reason, 'incomplete-defender-results');
+  } finally { defender.listTenantVulnerabilityMachines = sg.l; graph.getClientForTenant = sg.c; }
+});

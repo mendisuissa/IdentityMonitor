@@ -2,6 +2,8 @@
 // Step 2b of decision #198: after a fix, ask Defender whether the CVE is really closed on the
 // pilot devices. A fix is "installed" until Defender agrees; only then is it "closed".
 
+const MACHINE_LIMIT = 1000;
+
 function normName(n) { return String(n || '').trim().toLowerCase().split('.')[0]; }
 
 // Pure: compares the devices Defender still lists for the CVE with the pilot devices.
@@ -24,6 +26,7 @@ async function listPilotDeviceNames(tenantId, pilotGroupId) {
     for (const d of page.value || []) if (d.displayName) out.push(d.displayName);
     url = page['@odata.nextLink'] || null;
   }
+  if (url) throw new Error('pilot group has more devices than the check can read');
   return out;
 }
 
@@ -33,8 +36,10 @@ async function verifyCveClosed(tenantId, cveId, pilotGroupId) {
     const { listTenantVulnerabilityMachines } = require('./tenantDefenderClient');
     const [pilotDevices, machines] = await Promise.all([
       listPilotDeviceNames(tenantId, pilotGroupId),
-      listTenantVulnerabilityMachines(tenantId, cveId, 1000)
+      listTenantVulnerabilityMachines(tenantId, cveId, MACHINE_LIMIT)
     ]);
+    // A full page means Defender may have more rows than we read: never call that "closed".
+    if (machines.items.length >= MACHINE_LIMIT) return { status: 'unknown', reason: 'incomplete-defender-results', remaining: [] };
     if (machines.unsupportedIdentifier) return { status: 'unknown', reason: 'not-a-cve', remaining: [] };
     const r = evaluateClosure({ stillAffected: machines.items.map((m) => m.computerDnsName), pilotDevices });
     return { ...r, pilotDeviceCount: pilotDevices.length };

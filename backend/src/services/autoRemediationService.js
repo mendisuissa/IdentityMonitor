@@ -281,6 +281,13 @@ async function remediateTenant(tenantId, options = {}) {
       }
     } catch (_) { /* enrichment is best-effort */ }
 
+    // Remediate may have been switched off while we waited for approval: stop the whole run.
+    if (await isRemediateRevoked(tenantId)) {
+      summary.skippedAll = 'remediate-revoked';
+      summary.skipped++;
+      break;
+    }
+
     // ── 5. Execute based on category ─────────────────────────────────────────
     let status  = 'failed';
     let message = '';
