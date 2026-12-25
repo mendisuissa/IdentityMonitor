@@ -177,3 +177,11 @@ test('an affected machine without a name is never "closed"', async () => {
     assert.strictEqual(v.status, 'unknown');
   } finally { defender.listTenantVulnerabilityMachines = sg.l; graph.getClientForTenant = sg.c; }
 });
+
+test('a verification record does not start the retry cooldown for a CVE', async () => {
+  const store = require('../src/services/remediationHistoryStore');
+  await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0700', category: 'verification', status: 'verified-open', message: '' });
+  assert.strictEqual(await store.getRecentAttemptForCve('t2b', 'CVE-2026-0700', 6), null);
+  await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0700', category: 'application', status: 'failed', message: '' });
+  assert.ok(await store.getRecentAttemptForCve('t2b', 'CVE-2026-0700', 6));
+});

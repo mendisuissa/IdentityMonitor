@@ -249,6 +249,7 @@ async function getRecentAttemptForCve(tenantId, cveId, withinHours = 6) {
   const memList = IN_MEMORY.get(tenantId) || [];
   const memHit = memList.find(r =>
     r.cveId.toUpperCase() === safeCveId &&
+    r.category !== 'verification' &&
     new Date(r.executedAt).getTime() >= cutoff
   );
   if (memHit) return memHit;
@@ -260,7 +261,7 @@ async function getRecentAttemptForCve(tenantId, cveId, withinHours = 6) {
     if (db) {
       try {
         const row = db.prepare(
-          `SELECT * FROM remediation_history WHERE tenantId=? AND cveId=? AND executedAt>=? LIMIT 1`
+          `SELECT * FROM remediation_history WHERE tenantId=? AND cveId=? AND category<>'verification' AND executedAt>=? LIMIT 1`
         ).get(tenantId, safeCveId, new Date(cutoff).toISOString());
         if (row) return row;
       } catch (_) {}
@@ -274,7 +275,7 @@ async function getRecentAttemptForCve(tenantId, cveId, withinHours = 6) {
   const safeCve  = safeCveId.replace(/'/g, "''");
   const iterator = client.listEntities({
     queryOptions: {
-      filter: `PartitionKey eq '${safeTid}' and cveId eq '${safeCve}' and executedAt ge '${tISO}'`
+      filter: `PartitionKey eq '${safeTid}' and cveId eq '${safeCve}' and category ne 'verification' and executedAt ge '${tISO}'`
     }
   });
   for await (const e of iterator) return e;
