@@ -215,3 +215,28 @@ test('an app that finishes publishing after Remediate was switched off is not as
   assert.ok(guardAt > waitAt && guardAt < assignAt, 'the switch is read after publishing and before the assignment');
   assert.ok(/published && pilotGroupId && !revoked/.test(src));
 });
+
+test('a deployment cancelled by the switch is reported as not ok', async () => {
+  const winget = require('../src/services/wingetService');
+  const saved = winget.deployRemediationForFinding;
+  winget.deployRemediationForFinding = async () => ({ ok: true, revoked: true, assigned: false, appId: 'a1', wingetId: 'X.Y', message: 'published but not assigned: Remediate was switched off.' });
+  try {
+    delete require.cache[require.resolve('../src/services/webappExecutionClient')];
+    const { executeApplicationRemediation } = require('../src/services/webappExecutionClient');
+    const r = await executeApplicationRemediation({ tenantId: 't2b', finding: { cveId: 'CVE-2026-0800' }, pilotGroupId: '11111111-2222-3333-4444-555555555555' });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.status, 'cancelled');
+  } finally { winget.deployRemediationForFinding = saved; delete require.cache[require.resolve('../src/services/webappExecutionClient')]; }
+});
+
+test('widening a non-application finding is refused up front', async () => {
+  const st = stubSettings({ pilotGroupId: '11111111-2222-3333-4444-555555555555' });
+  const store = require('../src/services/remediationHistoryStore');
+  try {
+    await store.saveRemediationRecord({ tenantId: 't2b', cveId: 'CVE-2026-0900', category: 'verification', status: 'verified-closed', message: '', result: { verification: { status: 'closed', pilotGroupId: '11111111-2222-3333-4444-555555555555' } } });
+    const router = loadRouter();
+    const res = await runRoute(router, 'post', '/expand', { session, body: { confirm: true, finding: { cveId: 'CVE-2026-0900', productName: 'Windows 11', description: 'Windows cumulative security update KB5000000' }, plan: {}, expansionGroupId: '99999999-2222-3333-4444-555555555555' } });
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(res.body.code, 'EXPANSION_UNSUPPORTED');
+  } finally { st.restore(); }
+});

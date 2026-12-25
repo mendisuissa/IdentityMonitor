@@ -499,6 +499,11 @@ router.post('/expand', requirePermission('alerts.approve'), async (req, res) => 
     if (!proof) throw guardError('VERIFICATION_REQUIRED', 'Widen a fix only after Defender confirmed that it closed the CVE on the pilot devices. Verify the pilot first.');
     const approvedBy = getActor(req);
     const enrichedFinding = enrichFinding(finding);
+    // Widening is only built for WinGet application fixes. Say so now instead of starting and failing.
+    const category = (enrichedFinding.classification || classifyFinding(enrichedFinding)).type;
+    if (!(plan.executor === 'local-winget' || plan.executor === 'webapp' || category === 'application')) {
+      return res.status(400).json({ ok: false, code: 'EXPANSION_UNSUPPORTED', error: `Widening is available for application fixes only, not for "${category}" findings.` });
+    }
     res.json({ ok: true, tenantId, status: 'in-progress', message: 'Widening started — check the remediation log for the result.' });
     executeApplicationRemediation({ tenantId, approvalId: `expand-${cveId}-${Date.now()}`, finding: enrichedFinding, devices: [], plan, options, pilotGroupId: expansionGroupId })
       .then((result) => {
