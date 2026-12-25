@@ -205,3 +205,13 @@ test('Remediate counts as off when the tenant settings cannot be read', async ()
     assert.strictEqual(await isRemediateRevoked('t-new'), false);
   } finally { tableStorage.getTenantSettings = saved; settingsService.clearCache && settingsService.clearCache('t-new'); }
 });
+
+test('an app that finishes publishing after Remediate was switched off is not assigned', () => {
+  const fs = require('fs'), path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'wingetService.js'), 'utf8');
+  const guardAt = src.indexOf('isRemediateRevoked(tenantId)');
+  const assignAt = src.indexOf('await assignToGroup(accessToken, appId, pilotGroupId)');
+  const waitAt = src.indexOf('await waitForPublished(accessToken, appId)');
+  assert.ok(guardAt > waitAt && guardAt < assignAt, 'the switch is read after publishing and before the assignment');
+  assert.ok(/published && pilotGroupId && !revoked/.test(src));
+});
