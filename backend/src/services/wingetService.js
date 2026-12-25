@@ -287,7 +287,9 @@ async function deployRemediationForFinding(tenantId, finding, { pilotGroupId = n
 
   // 5. Assign to the pilot group only (decision #198)
   let assigned = false;
-  if (published && pilotGroupId) {
+  // Remediate may have been switched off while Intune was publishing: assign nothing then.
+  const revoked = published && pilotGroupId ? await require('./remediationGuard').isRemediateRevoked(tenantId) : false;
+  if (published && pilotGroupId && !revoked) {
     try {
       await assignToGroup(accessToken, appId, pilotGroupId);
       assigned = true;
@@ -307,7 +309,10 @@ async function deployRemediationForFinding(tenantId, finding, { pilotGroupId = n
     assigned,
     assignmentTarget: assigned ? { type: 'pilot-group', groupId: pilotGroupId } : null,
     timedOut: !published,
-    message: assigned
+    revoked,
+    message: revoked
+      ? `WinGet app "${displayName}" was published but not assigned: Remediate was switched off.`
+      : assigned
       ? `WinGet app "${displayName}" (${wingetId}) ${alreadyExisted ? 'already in Intune — re-assigned' : 'created and assigned'} to the pilot group.`
       : published && !pilotGroupId
         ? `WinGet app "${displayName}" ${alreadyExisted ? 'already exists' : 'created'} and published, and not assigned: no pilot group is set.`

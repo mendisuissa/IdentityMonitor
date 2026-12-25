@@ -547,6 +547,21 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  getRemediationLog: () =>
+    apiFetch<any>('/remediation/log'),
+
+  setRemediateRevoked: (revoked: boolean) =>
+    apiFetch<any>('/remediation/revoke', {
+      method: 'POST',
+      body: JSON.stringify({ revoked, confirm: true }),
+    }),
+
+  verifyCveClosed: (cveId: string) =>
+    apiFetch<any>('/remediation/verify', {
+      method: 'POST',
+      body: JSON.stringify({ cveId }),
+    }),
+
   getPilotGroup: () =>
     apiFetch<any>('/remediation/pilot-group'),
 

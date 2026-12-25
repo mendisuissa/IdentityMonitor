@@ -123,6 +123,11 @@ async function executeApplicationRemediation(payload) {
     throw err;
   }
 
+  // Remediate was switched off while the app was publishing: nothing was assigned, and this is not a success.
+  if (result.revoked) {
+    return { ok: false, status: 'cancelled', executor: 'local-winget', appId: result.appId, wingetId: result.wingetId, assigned: false, message: result.message };
+  }
+
   return {
     ok: true,
     executor: 'local-winget',
