@@ -23,7 +23,11 @@ async function listPilotDeviceNames(tenantId, pilotGroupId) {
   let url = `/groups/${encodeURIComponent(pilotGroupId)}/members/microsoft.graph.device?$select=displayName&$top=100`;
   for (let i = 0; i < 20 && url; i++) {
     const page = await client.api(url).get();
-    for (const d of page.value || []) if (d.displayName) out.push(d.displayName);
+    for (const d of page.value || []) {
+      // A pilot device we cannot name could still be vulnerable: the check must not go on without it.
+      if (!normName(d.displayName)) throw new Error('a pilot group device has no name');
+      out.push(d.displayName);
+    }
     url = page['@odata.nextLink'] || null;
   }
   if (url) throw new Error('pilot group has more devices than the check can read');

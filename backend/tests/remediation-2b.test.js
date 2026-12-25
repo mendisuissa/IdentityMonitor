@@ -240,3 +240,17 @@ test('widening a non-application finding is refused up front', async () => {
     assert.strictEqual(res.body.code, 'EXPANSION_UNSUPPORTED');
   } finally { st.restore(); }
 });
+
+test('a pilot device without a name makes the check unknown', async () => {
+  const defender = require('../src/services/tenantDefenderClient');
+  const graph = require('../src/services/graphService');
+  const sg = { l: defender.listTenantVulnerabilityMachines, c: graph.getClientForTenant };
+  defender.listTenantVulnerabilityMachines = async () => ({ count: 0, items: [] });
+  graph.getClientForTenant = async () => ({ api: () => ({ get: async () => ({ value: [{ displayName: 'pilot-1' }, { displayName: null }] }) }) });
+  try {
+    delete require.cache[require.resolve('../src/services/remediationVerifier')];
+    const { verifyCveClosed } = require('../src/services/remediationVerifier');
+    const v = await verifyCveClosed('t2b', 'CVE-2026-1000', '11111111-2222-3333-4444-555555555555');
+    assert.strictEqual(v.status, 'unknown');
+  } finally { defender.listTenantVulnerabilityMachines = sg.l; graph.getClientForTenant = sg.c; }
+});
